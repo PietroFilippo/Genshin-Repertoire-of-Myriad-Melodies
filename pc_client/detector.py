@@ -25,6 +25,19 @@
 #
 # Taps produce a brief dark flash (quick DOWN/UP). Holds sustain the dark
 # pixel (sustained DOWN). Consecutive holds create dark->bright->dark (DOWN->UP->DOWN).
+#
+# Release hysteresis (hold notes): a held key is released when
+# RELEASE_MIN_BRIGHT (2) samples read bright in one poll, or when a single
+# bright sample persists SINGLE_BRIGHT_RELEASE_S. The old "any one sample
+# bright" rule let a one-frame glint on a single pixel break a hold
+# mid-slider. GetPixel failures (CLR_INVALID, which would decode as blue
+# 255) never count as bright. See config.py for the reasoning.
+#
+# Hot-path hygiene: the six key loops never print. Edges are queued and
+# printed by the focus thread; per-lane poll-interval stats are summarised
+# in the log when the detector stops; an opt-in per-poll CSV trace
+# (config.RHYTHM_TRACE / GENSHIN_BOT_RHYTHM_TRACE) records raw samples so
+# a missed note can be diagnosed from data.
 # Over 400 lines of complex shape-detection logic, lockouts, and timers were 
 # removed in favor of this simple, robust binary sensor.
 #
@@ -41,12 +54,17 @@
 # gate (correctly) pauses input — keystrokes would land in the viz window,
 # not the game.
 
+import collections
 import ctypes
 import ctypes.wintypes
+import os
+import sys
 import threading
 import time
+from pathlib import Path
 
-from config import KEYS, PIXEL_THRESHOLD, KEY_POLL_DELAY_S, Y_SAMPLE_OFFSETS
+from config import (KEYS, PIXEL_THRESHOLD, KEY_POLL_DELAY_S, Y_SAMPLE_OFFSETS,
+                    RELEASE_MIN_BRIGHT, SINGLE_BRIGHT_RELEASE_S, RHYTHM_TRACE)
 from game_window import same_hwnd
 
 _user32 = ctypes.windll.user32
@@ -62,6 +80,28 @@ _gdi32.GetPixel.restype = ctypes.wintypes.DWORD
 # Foreground-gate poll interval. Worst-case "keys still flowing into the
 # other app" window after an alt-tab is this plus one KEY_POLL_DELAY_S.
 FOCUS_POLL_S = 0.05
+
+# GetPixel's failure return. Its "blue byte" is 0xFF, so decoding it as a
+# colour would read as bright — a failed read could end a hold. Failed
+# reads are ignored instead (no press, no release)...
+CLR_INVALID = 0xFFFFFFFF
+# ...unless every read of a held lane keeps failing this long (the window
+# became unreadable): then the key is released rather than stuck down.
+INVALID_HOLD_RELEASE_S = 0.10
+
+# Poll-interval histogram: 1 ms buckets, the last one is ">= 100 ms".
+_HIST_BUCKETS = 101
+# Below this many polls per lane the stop-time summary isn't worth a line.
+_STATS_MIN_POLLS = 100
+
+# Opt-in per-poll trace. Bounded per lane (~20 min at 200 polls/s).
+TRACE_ENV = 'GENSHIN_BOT_RHYTHM_TRACE'
+TRACE_MAX_ROWS_PER_LANE = 250_000
+# Trace row event codes.
+_EV_NONE, _EV_DOWN, _EV_UP_BRIGHT, _EV_UP_LONE, _EV_UP_INVALID, \
+    _EV_UP_FOCUS, _EV_UP_STOP = range(7)
+_EV_NAMES = ('', 'DOWN', 'UP', 'UP_LONE', 'UP_INVALID', 'UP_FOCUS',
+             'UP_STOP')
 
 
 def _blue(colorref):
@@ -118,6 +158,62 @@ def _window_pid(hwnd):
     return pid.value
 
 
+def trace_dir():
+    """Directory for per-poll traces, or None when tracing is off.
+
+    On when config.RHYTHM_TRACE is True or GENSHIN_BOT_RHYTHM_TRACE is set
+    to a truthy value ('1' / 'true' / 'yes' / 'on') — those use the
+    default directory, `rhythm_traces` beside ui_settings.json
+    (%APPDATA%\\GenshinRhythmBot when frozen, pc_client/ in dev). Any
+    other non-empty value is used as the directory itself; '0' / 'false'
+    / 'no' / 'off' force tracing off even if the config flag is set."""
+    env = os.environ.get(TRACE_ENV, '').strip()
+    low = env.lower()
+    if low in ('0', 'false', 'no', 'off'):
+        return None
+    if not env and not RHYTHM_TRACE:
+        return None
+    if env and low not in ('1', 'true', 'yes', 'on'):
+        return Path(env)
+    if getattr(sys, 'frozen', False):
+        base = os.environ.get('APPDATA')
+        root = (Path(base) if base
+                else Path.home() / 'AppData' / 'Roaming')
+        return root / 'GenshinRhythmBot' / 'rhythm_traces'
+    return Path(__file__).parent / 'rhythm_traces'
+
+
+class _LaneStats:
+    """Per-lane counters. Written only by that lane's thread; read after
+    the thread is joined (stop-time summary)."""
+
+    __slots__ = ('hist', 'invalid', 'glints', 'presses')
+
+    def __init__(self):
+        self.hist = [0] * _HIST_BUCKETS
+        self.invalid = 0      # GetPixel failures
+        self.glints = 0       # lone bright samples ignored during a hold
+        self.presses = 0
+
+    def percentile(self, q):
+        total = sum(self.hist)
+        if not total:
+            return 0
+        target = q * total
+        seen = 0
+        for ms, n in enumerate(self.hist):
+            seen += n
+            if seen >= target:
+                return ms
+        return _HIST_BUCKETS - 1
+
+    def max_ms(self):
+        for ms in range(_HIST_BUCKETS - 1, -1, -1):
+            if self.hist[ms]:
+                return ms
+        return 0
+
+
 class NoteDetector:
     def __init__(self, hwnd, column_centers, hit_line_y, controller, pid=0):
         """
@@ -141,6 +237,16 @@ class NoteDetector:
         self.threshold = PIXEL_THRESHOLD
         self.poll_delay = KEY_POLL_DELAY_S
         self.y_offsets = list(Y_SAMPLE_OFFSETS)
+        self.release_min_bright = RELEASE_MIN_BRIGHT
+        self.single_bright_release_s = SINGLE_BRIGHT_RELEASE_S
+        # Edges queued by the key loops, printed by the focus thread
+        # (deque append / popleft are thread-safe).
+        self._edges = collections.deque()
+        self._stats = {key: _LaneStats() for key in KEYS}
+        self._trace_dir = trace_dir()
+        self._trace = None
+        self._t0 = 0.0
+        self._stats_reported = False
 
         self._stop = threading.Event()
         self._threads = []
@@ -155,6 +261,12 @@ class NoteDetector:
         global _active_detector
         self._stop.clear()
         _active_detector = self
+        self._t0 = time.perf_counter()
+        if self._trace_dir is not None:
+            self._trace = {
+                key: collections.deque(maxlen=TRACE_MAX_ROWS_PER_LANE)
+                for key in KEYS}
+            print(f"[detector] per-poll trace ON -> {self._trace_dir}")
         # Resolve the initial focus state synchronously so the key loops
         # never see a stale default before the focus thread's first tick.
         self._game_pid = self._anchor_pid or _window_pid(self.hwnd)
@@ -188,6 +300,7 @@ class NoteDetector:
             _active_detector = None
         for t in self._threads:
             t.join(timeout=0.5)
+        lingering = any(t.is_alive() for t in self._threads)
         self._threads.clear()
         # Safety: release any key still down. Threads in mid-press exit
         # via the `_stop` check inside their inner loop and fire KEY_UP
@@ -197,6 +310,98 @@ class NoteDetector:
             if self.pressed[key]:
                 self.controller.key_up(key)
                 self.pressed[key] = False
+        self._flush_edges()
+        self._report_stats()
+        if lingering:
+            # A lane outlived its join and may still append to the trace
+            # deques — don't iterate them under its feet.
+            if self._trace:
+                print("[detector] trace skipped: a lane thread is still "
+                      "running")
+            self._trace = None
+        self._dump_trace()
+
+    # --- logging / diagnostics (never on the key-loop hot path) -----------
+
+    def _flush_edges(self):
+        edges = self._edges
+        while edges:
+            try:
+                ts, key, kind = edges.popleft()
+            except IndexError:
+                break
+            print(f"[{ts:.3f}] {key.upper()} {kind}")
+
+    def _report_stats(self):
+        # Once per detector (stop() may run twice: runner + cleanup).
+        if self._stats_reported:
+            return
+        self._stats_reported = True
+        stats = self._stats
+        polls = min(sum(st.hist) for st in stats.values())
+        if polls < _STATS_MIN_POLLS:
+            return
+        lanes = ' '.join(
+            f"{k}={stats[k].percentile(0.5)}/{stats[k].percentile(0.95)}/"
+            f"{stats[k].max_ms()}" for k in KEYS)
+        invalid = sum(st.invalid for st in stats.values())
+        glints = sum(st.glints for st in stats.values())
+        presses = sum(st.presses for st in stats.values())
+        print(f"[detector] poll interval ms p50/p95/max: {lanes}")
+        print(f"[detector] {presses} presses; {glints} single-pixel "
+              f"glints ignored during holds; {invalid} failed pixel reads")
+        worst = max(stats[k].percentile(0.95) for k in KEYS)
+        if worst >= 15:
+            print("[detector] WARNING: lanes are sampled slower than one "
+                  "game frame (p95 >= 15 ms) — fast notes can be missed. "
+                  "Close overlays / screen recorders, or check CPU load.")
+
+    def _dump_trace(self):
+        trace, self._trace = self._trace, None
+        if not trace or self._trace_dir is None:
+            return
+        offsets = list(self.y_offsets)
+        meta = (f"# threshold={self.threshold} y_offsets={offsets} "
+                f"hit_line_y={self.hit_line_y} "
+                f"columns={list(self.column_centers)} "
+                f"release_min_bright={self.release_min_bright} "
+                f"single_bright_release_s={self.single_bright_release_s} "
+                f"poll_delay_s={self.poll_delay}")
+        name = time.strftime('rhythm_trace_%Y%m%d_%H%M%S') + \
+            f"_{id(self) & 0xFFFF:04x}.csv"
+        path = Path(self._trace_dir) / name
+        t0 = self._t0
+
+        def write():
+            try:
+                rows = []
+                for key, lane_rows in trace.items():
+                    for row in lane_rows:
+                        rows.append((row[0], key) + row[1:])
+                if not rows:
+                    return
+                rows.sort(key=lambda r: r[0])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, 'w', encoding='utf-8', newline='') as f:
+                    f.write(meta + '\n')
+                    f.write('t_ms,lane,held,event,'
+                            + ','.join(f"b{dy}" for dy in offsets) + '\n')
+                    for t, key, held, ev, *vals in rows:
+                        blues = ','.join(
+                            '-1' if v == CLR_INVALID else str(_blue(v))
+                            for v in vals)
+                        f.write(f"{(t - t0) * 1000.0:.2f},{key},{held},"
+                                f"{_EV_NAMES[ev]},{blues}\n")
+                print(f"[detector] trace saved: {path} ({len(rows)} polls)")
+            except Exception as e:
+                print(f"[detector] trace write failed: {e}")
+
+        # Off the caller's thread (flatten, sort and write): a long song is
+        # ~100k+ rows, and stop() sits on the pause / resize / album
+        # hand-off path. Non-daemon so a CLI exit right after a run still
+        # gets its file; the lane threads are joined, so nothing appends.
+        threading.Thread(target=write, name='detect-trace-dump',
+                         daemon=False).start()
 
     # --- foreground gate ----------------------------------------------------
 
@@ -226,6 +431,7 @@ class NoteDetector:
 
     def _focus_loop(self):
         while not self._stop.wait(FOCUS_POLL_S):
+            self._flush_edges()
             try:
                 focused = self._is_game_foreground()
             except Exception:
@@ -242,57 +448,152 @@ class NoteDetector:
             else:
                 print("[detector] game lost focus — pausing input")
 
-    def _all_dark(self, hdc, cx):
-        for dy in self.y_offsets:
-            if _blue(_gdi32.GetPixel(hdc, cx, self.hit_line_y + dy)) >= self.threshold:
-                return False
-        return True
-
-    def _any_bright(self, hdc, cx):
-        for dy in self.y_offsets:
-            if _blue(_gdi32.GetPixel(hdc, cx, self.hit_line_y + dy)) >= self.threshold:
-                return True
-        return False
-
     def _key_loop(self, key, cx):
+        """One lane: poll the hit-line strip, press on all-dark, release
+        per the hysteresis rule (module header / config.py).
+
+        Hot path: local-bound Win32 calls, no prints, no locks, no Win32
+        focus calls — the focus thread owns `_game_focused`."""
         delay = self.poll_delay
         hwnd = self.hwnd
         threshold = self.threshold
+        ys = tuple(self.hit_line_y + dy for dy in self.y_offsets)
+        n_samples = len(ys)
+        min_bright = max(1, min(int(self.release_min_bright), n_samples))
+        lone_s = self.single_bright_release_s
+        get_dc = _user32.GetDC
+        release_dc = _user32.ReleaseDC
+        get_pixel = _gdi32.GetPixel
+        perf = time.perf_counter
+        wall = time.time
+        sleep = time.sleep
+        stop = self._stop
+        edges = self._edges
+        controller = self.controller
+        pressed = self.pressed
+        st = self._stats[key]
+        hist = st.hist
+        top = _HIST_BUCKETS - 1
+        trace = self._trace
+        trace_append = trace[key].append if trace else None
 
-        while not self._stop.is_set():
-            time.sleep(delay)
+        held = False
+        lone_since = 0.0      # start of the current lone-bright run (0: none)
+        lone_idx = -1         # which offset that run is on
+        invalid_since = 0.0   # start of the current failed-read run (0: none)
+        last = perf()
 
-            # Foreground gate: never press while another app has focus.
+        while not stop.is_set():
+            sleep(delay)
+            now = perf()
+            gap = int((now - last) * 1000.0 + 0.5)
+            last = now
+            hist[gap if gap < top else top] += 1
+
+            # Foreground gate: never press (and stop holding) while another
+            # app has focus.
             if not self._game_focused:
+                if held:
+                    controller.key_up(key)
+                    held = False
+                    pressed[key] = False
+                    lone_since = invalid_since = 0.0
+                    edges.append((wall(), key, 'UP'))
+                    if trace_append is not None:
+                        trace_append((now, 0, _EV_UP_FOCUS)
+                                     + (CLR_INVALID,) * n_samples)
                 continue
 
-            hdc = _user32.GetDC(hwnd)
+            bright = 0
+            invalid = 0
+            bright_idx = -1       # index of the last bright offset
+            vals = None
+            hdc = get_dc(hwnd)
             try:
-                present = self._all_dark(hdc, cx)
+                if trace_append is not None:
+                    vals = tuple(get_pixel(hdc, cx, y) for y in ys)
+                    for i, c in enumerate(vals):
+                        if c == CLR_INVALID:
+                            invalid += 1
+                        elif (c >> 16) & 0xFF >= threshold:
+                            bright += 1
+                            bright_idx = i
+                elif not held:
+                    # Press check: stop at the first sample that isn't dark.
+                    for y in ys:
+                        c = get_pixel(hdc, cx, y)
+                        if c == CLR_INVALID:
+                            invalid += 1
+                            break
+                        if (c >> 16) & 0xFF >= threshold:
+                            bright += 1
+                            break
+                else:
+                    for i in range(n_samples):
+                        c = get_pixel(hdc, cx, ys[i])
+                        if c == CLR_INVALID:
+                            invalid += 1
+                        elif (c >> 16) & 0xFF >= threshold:
+                            bright += 1
+                            bright_idx = i
+                            if bright >= min_bright:
+                                break
             finally:
-                _user32.ReleaseDC(hwnd, hdc)
+                release_dc(hwnd, hdc)
+            if invalid:
+                st.invalid += invalid
 
-            if not present or not self._game_focused:
-                continue
+            event = _EV_NONE
+            if not held:
+                if not bright and not invalid and self._game_focused:
+                    controller.key_down(key)
+                    held = True
+                    pressed[key] = True
+                    st.presses += 1
+                    lone_since = invalid_since = 0.0
+                    edges.append((wall(), key, 'DOWN'))
+                    event = _EV_DOWN
+            else:
+                if bright >= min_bright:
+                    event = _EV_UP_BRIGHT
+                elif bright:
+                    # Lone bright sample: a glint unless the SAME offset
+                    # stays bright (a glint hopping between offsets
+                    # restarts the run).
+                    if not lone_since or bright_idx != lone_idx:
+                        if lone_since:
+                            st.glints += 1
+                        lone_since = now
+                        lone_idx = bright_idx
+                    elif now - lone_since >= lone_s - 1e-6:
+                        event = _EV_UP_LONE
+                elif lone_since:
+                    st.glints += 1
+                    lone_since = 0.0
+                # Release on failed reads only when the lane is entirely
+                # unreadable — valid dark samples still confirm the hold.
+                if invalid == n_samples:
+                    if not invalid_since:
+                        invalid_since = now
+                    elif (event == _EV_NONE and
+                          now - invalid_since >= INVALID_HOLD_RELEASE_S - 1e-6):
+                        event = _EV_UP_INVALID
+                else:
+                    invalid_since = 0.0
+                if event != _EV_NONE:
+                    controller.key_up(key)
+                    held = False
+                    pressed[key] = False
+                    lone_since = invalid_since = 0.0
+                    edges.append((wall(), key, 'UP'))
 
-            self.controller.key_down(key)
-            self.pressed[key] = True
-            print(f"[{time.time():.3f}] {key.upper()} DOWN")
+            if trace_append is not None:
+                trace_append((now, int(held), event) + vals)
 
-            while not self._stop.is_set():
-                time.sleep(delay)
-                # Focus lost mid-hold — release now (key_up below) so the
-                # held key doesn't leak into whatever app took focus.
-                if not self._game_focused:
-                    break
-                hdc = _user32.GetDC(hwnd)
-                try:
-                    released = self._any_bright(hdc, cx)
-                finally:
-                    _user32.ReleaseDC(hwnd, hdc)
-                if released:
-                    break
-
-            self.controller.key_up(key)
-            self.pressed[key] = False
-            print(f"[{time.time():.3f}] {key.upper()} UP")
+        if held:
+            controller.key_up(key)
+            pressed[key] = False
+            edges.append((wall(), key, 'UP'))
+            if trace_append is not None:
+                trace_append((perf(), 0, _EV_UP_STOP)
+                             + (CLR_INVALID,) * n_samples)

@@ -40,3 +40,6 @@ pc_client/macro.json
 pc_client/macro_*.json
 pc_client/macros/
 pc_client/ui_settings.json
+
+# Rhythm detector per-poll traces (diagnostics)
+pc_client/rhythm_traces/

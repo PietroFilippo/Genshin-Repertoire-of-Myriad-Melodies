@@ -52,9 +52,10 @@ KEY_POLL_DELAY_S = 0.005
 # Vertical strip of pixels sampled per key, as Y offsets relative to the hit
 # line. Asymmetric thresholding:
 #   KEY_DOWN fires when ALL samples are dark   (note covers full strip)
-#   KEY_UP   fires when ANY sample  is bright  (gap touches strip anywhere)
-# This widens the bright-window for inter-flower gaps, so very fast double
-# taps are caught even when the visual gap between two stacked notes is brief.
+#   KEY_UP   fires when samples turn bright    (see RELEASE_MIN_BRIGHT below)
+# Releasing on part of the strip (not all of it) widens the bright window
+# for inter-flower gaps, so very fast double taps are caught even when the
+# visual gap between two stacked notes is brief.
 #
 # Center sample (dy=0) is intentionally skipped: the flower's bright
 # yellow-white core has B near the threshold and reads "bright" while it
@@ -65,6 +66,32 @@ KEY_POLL_DELAY_S = 0.005
 # entire time the note covers the strip. Setting this to [0] reverts to
 # single-pixel (BGI-equivalent) behaviour.
 Y_SAMPLE_OFFSETS = [-5, -3, 3, 5]
+
+# KEY_UP rule while a key is held (hold notes / "sliders"). Legacy rule was
+# "ANY sample bright -> release", so a single bright pixel for a single
+# poll (a hit spark / glow drawn at the hit line, an antialiased petal
+# edge, one torn read) ended a hold mid-note — the game counts that as a
+# broken slider. Now a held key is released when:
+#   - at least RELEASE_MIN_BRIGHT samples are bright in the same poll, or
+#   - a lone bright sample stays bright for SINGLE_BRIGHT_RELEASE_S.
+# Why 2 is safe for real note ends: the offsets come in pairs 2 px apart
+# (-5/-3, 3/5) and notes move far more than 2 px per rendered frame on
+# every difficulty, so a real trailing edge / inter-note gap lights both
+# samples of a pair in the same frame (worst case one frame later). A
+# stationary glint touching one pixel does not. Set RELEASE_MIN_BRIGHT = 1
+# to restore the legacy any-bright behaviour.
+RELEASE_MIN_BRIGHT = 2
+# ~2 frames at 60 fps: longer than any moving gap sits on one pixel, so a
+# lone bright sample that lasts this long is a real (if oddly shaped) end.
+SINGLE_BRIGHT_RELEASE_S = 0.030
+
+# Per-poll rhythm trace (diagnostics). When True — or when the environment
+# variable GENSHIN_BOT_RHYTHM_TRACE is set ('1', or a directory path) — every
+# detector writes a CSV of every poll (time, lane, held, the raw blue value
+# of every Y_SAMPLE_OFFSETS sample, edges) when it stops. Costs a few extra
+# GetPixel calls per poll (no short-circuit), so leave it off for normal
+# play. Files go to rhythm_traces/ next to ui_settings.json.
+RHYTHM_TRACE = False
 
 # Show OpenCV debug visualization window. Detection runs in threads and is
 # independent of this flag — disable for max performance once tuned.
