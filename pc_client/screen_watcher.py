@@ -190,15 +190,40 @@ class ScreenWatcher:
 
     # --- capture + coord helpers -------------------------------------------
 
-    def grab(self):
-        """Capture a BGR frame of the configured region. Thread-safe
-        (each thread lazily creates its own mss instance)."""
+    def _sct(self):
         sct = getattr(self._sct_local, 'sct', None)
         if sct is None:
             sct = mss.mss()
             self._sct_local.sct = sct
-        shot = sct.grab(self._geom[0])
+        return sct
+
+    def grab(self):
+        """Capture a BGR frame of the configured region. Thread-safe
+        (each thread lazily creates its own mss instance)."""
+        shot = self._sct().grab(self._geom[0])
         return np.ascontiguousarray(np.array(shot)[:, :, :3])
+
+    def grab_local(self, rect):
+        """Capture only the capture-region-local rectangle (x, y, w, h),
+        clipped to the region. Returns (frame, (ox, oy)) — add the offset
+        to coordinates found in `frame` to get region-local coords — or
+        (None, (0, 0)) when nothing is left after clipping.
+
+        Use this for anything that runs WHILE the rhythm detector polls:
+        a full-window grab is a large GDI screen read, and GDI reads
+        serialize with the detector's GetPixel calls — measured as a
+        ~70-80 ms freeze of all six lanes at once."""
+        region = self._geom[0]
+        x, y, w, h = rect
+        x0, y0 = max(0, int(x)), max(0, int(y))
+        x1 = min(region['width'], int(x) + int(w))
+        y1 = min(region['height'], int(y) + int(h))
+        if x1 <= x0 or y1 <= y0:
+            return None, (0, 0)
+        shot = self._sct().grab({'left': region['left'] + x0,
+                                 'top': region['top'] + y0,
+                                 'width': x1 - x0, 'height': y1 - y0})
+        return np.ascontiguousarray(np.array(shot)[:, :, :3]), (x0, y0)
 
     def ref_to_screen(self, x, y):
         """Convert 1080p reference (x, y) to absolute screen coords

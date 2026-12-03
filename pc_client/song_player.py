@@ -628,10 +628,21 @@ class SongPlayer:
         return False
 
     def _find_select_song(self, frame=None):
-        if frame is None:
-            frame = self.watcher.grab()
         roi = self.watcher.ref_rect_to_local(*ROI_SELECT_SONG)
-        return self.watcher.match(frame, 'select_song', roi=roi)
+        if frame is not None:
+            return self.watcher.match(frame, 'select_song', roi=roi)
+        # The end watcher runs this every ALBUM_END_POLL_S while the
+        # detector is polling. Grab only the button's ROI: a full-window
+        # grab froze every lane for ~75 ms each time (GDI screen reads
+        # serialize with the detector's GetPixel calls).
+        crop, (ox, oy) = self.watcher.grab_local(roi)
+        if crop is None:
+            return None
+        res = self.watcher.match(crop, 'select_song')
+        if res is None:
+            return None
+        score, (cx, cy) = res
+        return score, (cx + ox, cy + oy)
 
     # ---- internal helpers --------------------------------------------------
 

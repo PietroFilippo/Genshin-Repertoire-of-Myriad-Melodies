@@ -2572,6 +2572,10 @@ class FakeWatcher:
     def ref_rect_to_local(self, x, y, w, h):
         return (x, y, w, h)
 
+    def grab_local(self, rect):
+        self.local_grabs = getattr(self, 'local_grabs', 0) + 1
+        return self.grab(), (0, 0)
+
     def match(self, frame, tpl_name, roi=None, threshold=None):
         if _TPL_SCREEN.get(tpl_name) == self.screen:
             return 0.99, (10, 10)
@@ -2762,6 +2766,10 @@ class SongPlayerEndWatcherClick(unittest.TestCase):
         w = screen_watcher.ScreenWatcher(dict(REGION_1080), 1.0, 1.0, ctrl,
                                          stop, templates={})
         w.grab = lambda: np.zeros((10, 10, 3), dtype=np.uint8)
+        # The end watcher grabs only the Select Song ROI; offset 0 keeps
+        # the stubbed match coordinates region-local.
+        w.grab_local = lambda rect: (np.zeros((10, 10, 3), dtype=np.uint8),
+                                     (0, 0))
         resized = []
 
         def match(frame, tpl_name, roi=None, threshold=None):

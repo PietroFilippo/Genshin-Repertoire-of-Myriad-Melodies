@@ -270,5 +270,54 @@ class StatsAndTrace(unittest.TestCase):
             self.assertIsNone(detector.trace_dir())
 
 
+class EndWatcherGrabsOnlyTheButton(unittest.TestCase):
+    """The album end watcher runs every ALBUM_END_POLL_S while the
+    detector polls. A full-window grab froze every lane for ~75 ms, so it
+    must capture only the Select Song ROI."""
+
+    def setUp(self):
+        import numpy as np
+        import screen_watcher
+        self.np = np
+        self.grabs = []
+
+        def grab(mon):
+            self.grabs.append(dict(mon))
+            return np.zeros((mon['height'], mon['width'], 4), dtype=np.uint8)
+
+        sct = mock.MagicMock()
+        sct.grab.side_effect = grab
+        p = mock.patch.object(screen_watcher.mss, 'mss', return_value=sct)
+        p.start()
+        self.addCleanup(p.stop)
+        region = {'left': 100, 'top': 50, 'width': 1920, 'height': 1080}
+        self.watcher = screen_watcher.ScreenWatcher(
+            region, 1.0, 1.0, mock.MagicMock(), threading.Event(),
+            templates={'select_song': np.zeros((20, 40, 3), np.uint8)})
+
+    def test_grab_local_clips_and_offsets(self):
+        frame, off = self.watcher.grab_local((1900, 1070, 100, 100))
+        self.assertEqual(off, (1900, 1070))
+        self.assertEqual(frame.shape, (10, 20, 3))
+        self.assertEqual(self.grabs[-1], {'left': 2000, 'top': 1120,
+                                          'width': 20, 'height': 10})
+        self.assertEqual(self.watcher.grab_local((5000, 0, 10, 10)),
+                         (None, (0, 0)))
+
+    def test_song_player_end_match_uses_roi_grab(self):
+        import song_player
+        sp = song_player.SongPlayer.__new__(song_player.SongPlayer)
+        sp.watcher = self.watcher
+        with mock.patch.object(self.watcher, 'match',
+                               return_value=(0.99, (5, 7))) as match:
+            res = sp._find_select_song()
+        x, y, w, h = song_player.ROI_SELECT_SONG
+        self.assertEqual(len(self.grabs), 1)
+        self.assertEqual((self.grabs[0]['width'], self.grabs[0]['height']),
+                         (w, h))
+        self.assertIsNone(match.call_args.kwargs.get('roi'))
+        self.assertEqual(res, (0.99, (x + 5, y + 7)))
+
+
 if __name__ == '__main__':
     unittest.main()

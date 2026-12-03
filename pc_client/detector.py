@@ -91,6 +91,8 @@ INVALID_HOLD_RELEASE_S = 0.10
 
 # Poll-interval histogram: 1 ms buckets, the last one is ">= 100 ms".
 _HIST_BUCKETS = 101
+# A poll gap at least this long counts as a stall in the summary.
+_STALL_MS = 20
 # Below this many polls per lane the stop-time summary isn't worth a line.
 _STATS_MIN_POLLS = 100
 
@@ -347,9 +349,14 @@ class NoteDetector:
         invalid = sum(st.invalid for st in stats.values())
         glints = sum(st.glints for st in stats.values())
         presses = sum(st.presses for st in stats.values())
+        # A gap this long is > 1 frame with no sample at all: a note can
+        # be pressed late or skipped. The worst lane's count is shown —
+        # a process-wide freeze hits every lane at once.
+        stalls = max(sum(st.hist[_STALL_MS:]) for st in stats.values())
         print(f"[detector] poll interval ms p50/p95/max: {lanes}")
         print(f"[detector] {presses} presses; {glints} single-pixel "
-              f"glints ignored during holds; {invalid} failed pixel reads")
+              f"glints ignored during holds; {invalid} failed pixel reads; "
+              f"{stalls} stalls >= {_STALL_MS} ms")
         worst = max(stats[k].percentile(0.95) for k in KEYS)
         if worst >= 15:
             print("[detector] WARNING: lanes are sampled slower than one "
