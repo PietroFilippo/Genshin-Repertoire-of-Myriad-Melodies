@@ -93,6 +93,22 @@ SINGLE_BRIGHT_RELEASE_S = 0.030
 # play. Files go to rhythm_traces/ next to ui_settings.json.
 RHYTHM_TRACE = False
 
+# Log every KEY DOWN / KEY UP edge ("[t] A DOWN") to the console / Logs tab.
+# Off by default: a Legendary song is ~1,000 lines that the UI has to push
+# into the page during play (churn that competes with the detector), and
+# the per-poll trace above is the better tool for timing questions. The
+# debug preview's key log reads the detector directly and is unaffected.
+LOG_KEY_EDGES = False
+
+# Garbage-collector guard. A full collection of the UI process's large
+# heap holds Python's GIL for tens of ms and freezes all six lanes at once
+# (field traces: 1-2 random 40-116 ms all-lane stalls per song, each able
+# to cost a note). While a detector runs, everything alive at its start is
+# collected once and then frozen (gc.freeze), so collections during the
+# song only scan objects created since. Unfrozen when the last detector
+# stops.
+GC_FREEZE_DURING_PLAY = True
+
 # Show OpenCV debug visualization window. Detection runs in threads and is
 # independent of this flag — disable for max performance once tuned.
 DEBUG_MODE = False

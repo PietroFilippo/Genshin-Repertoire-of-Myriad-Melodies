@@ -212,10 +212,19 @@ class StatsAndTrace(unittest.TestCase):
             det, _, _ = run_lane([D4, D4, B4])
         self.assertEqual(out.getvalue(), '')
         self.assertEqual([e[2] for e in det._edges], ['DOWN', 'UP'])
+        det._log_edges = True
         with contextlib.redirect_stdout(out):
             det._flush_edges()
         self.assertIn('A DOWN', out.getvalue())
         self.assertIn('A UP', out.getvalue())
+
+    def test_edges_not_logged_by_default(self):
+        det, _, _ = run_lane([D4, D4, B4])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            det._flush_edges()
+        self.assertEqual(out.getvalue(), '')
+        self.assertEqual(len(det._edges), 0)
 
     def test_poll_interval_histogram(self):
         det, _, _ = run_lane([B4] * 50)
@@ -268,6 +277,38 @@ class StatsAndTrace(unittest.TestCase):
         with mock.patch.dict(os.environ, {detector.TRACE_ENV: 'off'}), \
                 mock.patch.object(detector, 'RHYTHM_TRACE', True):
             self.assertIsNone(detector.trace_dir())
+
+
+class GcGuard(unittest.TestCase):
+
+    def setUp(self):
+        self.assertEqual(detector._gc_users, 0)
+
+    def test_freeze_while_running_and_refcounted(self):
+        import gc
+        with mock.patch.object(detector, 'GC_FREEZE_DURING_PLAY', True),                 contextlib.redirect_stdout(io.StringIO()):
+            detector._gc_guard_enter()
+            self.assertGreater(gc.get_freeze_count(), 0)
+            self.assertIn(detector._gc_callback, gc.callbacks)
+            detector._gc_guard_enter()          # overlapping detector
+            detector._gc_guard_exit()
+            self.assertGreater(gc.get_freeze_count(), 0)   # still running
+            detector._gc_guard_exit()
+            self.assertEqual(gc.get_freeze_count(), 0)
+            self.assertNotIn(detector._gc_callback, gc.callbacks)
+            detector._gc_guard_exit()           # extra exit is harmless
+        self.assertEqual(detector._gc_users, 0)
+
+    def test_gc_pauses_are_recorded(self):
+        import gc
+        with mock.patch.object(detector, 'GC_FREEZE_DURING_PLAY', False):
+            detector._gc_guard_enter()
+            try:
+                before = detector._gc_stats[2][0]
+                gc.collect()
+                self.assertEqual(detector._gc_stats[2][0], before + 1)
+            finally:
+                detector._gc_guard_exit()
 
 
 class EndWatcherGrabsOnlyTheButton(unittest.TestCase):

@@ -56,6 +56,7 @@
 
 import collections
 import ctypes
+import gc
 import ctypes.wintypes
 import os
 import sys
@@ -64,7 +65,8 @@ import time
 from pathlib import Path
 
 from config import (KEYS, PIXEL_THRESHOLD, KEY_POLL_DELAY_S, Y_SAMPLE_OFFSETS,
-                    RELEASE_MIN_BRIGHT, SINGLE_BRIGHT_RELEASE_S, RHYTHM_TRACE)
+                    RELEASE_MIN_BRIGHT, SINGLE_BRIGHT_RELEASE_S, RHYTHM_TRACE,
+                    LOG_KEY_EDGES, GC_FREEZE_DURING_PLAY)
 from game_window import same_hwnd
 
 _user32 = ctypes.windll.user32
@@ -185,6 +187,67 @@ def trace_dir():
     return Path(__file__).parent / 'rhythm_traces'
 
 
+# --- garbage-collector guard + GC pause telemetry -----------------------------
+#
+# Refcounted across detectors (pause / resize recycling briefly overlaps
+# two): freeze on the first start, unfreeze when the last one stops.
+_gc_lock = threading.Lock()
+_gc_users = 0
+# Pause telemetry, collected by one gc callback while any detector runs:
+# {generation: [count, total_ms, max_ms]}. Each detector snapshots it at
+# start and reports the difference at stop.
+_gc_stats = {0: [0, 0.0, 0.0], 1: [0, 0.0, 0.0], 2: [0, 0.0, 0.0]}
+_gc_t0 = [0.0]
+
+
+def _gc_callback(phase, info):
+    if phase == 'start':
+        _gc_t0[0] = time.perf_counter()
+        return
+    ms = (time.perf_counter() - _gc_t0[0]) * 1000.0
+    st = _gc_stats.get(info.get('generation', 2))
+    if st is not None:
+        st[0] += 1
+        st[1] += ms
+        if ms > st[2]:
+            st[2] = ms
+
+
+def _gc_guard_enter():
+    global _gc_users
+    with _gc_lock:
+        _gc_users += 1
+        if _gc_users != 1:
+            return
+        if _gc_callback not in gc.callbacks:
+            gc.callbacks.append(_gc_callback)
+        if GC_FREEZE_DURING_PLAY:
+            # Before the lane threads start: notes don't arrive in the
+            # first moments of a run, and this is the one big collection.
+            t0 = time.perf_counter()
+            gc.collect()
+            gc.freeze()
+            print(f"[detector] GC guard: collected in "
+                  f"{(time.perf_counter() - t0) * 1000.0:.0f} ms, froze "
+                  f"{gc.get_freeze_count()} objects for the run")
+
+
+def _gc_guard_exit():
+    global _gc_users
+    with _gc_lock:
+        if _gc_users == 0:
+            return
+        _gc_users -= 1
+        if _gc_users:
+            return
+        if GC_FREEZE_DURING_PLAY:
+            gc.unfreeze()
+        try:
+            gc.callbacks.remove(_gc_callback)
+        except ValueError:
+            pass
+
+
 class _LaneStats:
     """Per-lane counters. Written only by that lane's thread; read after
     the thread is joined (stop-time summary)."""
@@ -249,6 +312,14 @@ class NoteDetector:
         self._trace = None
         self._t0 = 0.0
         self._stats_reported = False
+        self._log_edges = LOG_KEY_EDGES
+        self._gc_entered = False
+        self._gc_base = None
+        # Focus-thread heartbeat: a pure-Python 50 ms loop. A stall here
+        # too means the whole process froze (GIL: GC or another thread);
+        # lanes stalling alone points at the GDI / screen-read path.
+        self._hb_stalls = 0
+        self._hb_max_ms = 0.0
 
         self._stop = threading.Event()
         self._threads = []
@@ -263,6 +334,10 @@ class NoteDetector:
         global _active_detector
         self._stop.clear()
         _active_detector = self
+        if not self._gc_entered:
+            self._gc_entered = True
+            _gc_guard_enter()
+        self._gc_base = {g: list(v) for g, v in _gc_stats.items()}
         self._t0 = time.perf_counter()
         if self._trace_dir is not None:
             self._trace = {
@@ -322,17 +397,22 @@ class NoteDetector:
                       "running")
             self._trace = None
         self._dump_trace()
+        if self._gc_entered:
+            self._gc_entered = False
+            _gc_guard_exit()
 
     # --- logging / diagnostics (never on the key-loop hot path) -----------
 
     def _flush_edges(self):
         edges = self._edges
+        log = self._log_edges
         while edges:
             try:
                 ts, key, kind = edges.popleft()
             except IndexError:
                 break
-            print(f"[{ts:.3f}] {key.upper()} {kind}")
+            if log:
+                print(f"[{ts:.3f}] {key.upper()} {kind}")
 
     def _report_stats(self):
         # Once per detector (stop() may run twice: runner + cleanup).
@@ -358,6 +438,17 @@ class NoteDetector:
               f"glints ignored during holds; {invalid} failed pixel reads; "
               f"{stalls} stalls >= {_STALL_MS} ms")
         worst = max(stats[k].percentile(0.95) for k in KEYS)
+        base = self._gc_base or {}
+        gcs = []
+        for g in (0, 1, 2):
+            n0, t0, _ = base.get(g, (0, 0.0, 0.0))
+            n, t, mx = _gc_stats[g]
+            if n - n0:
+                gcs.append(f"gen{g} x{n - n0} max {mx:.0f} ms")
+        print(f"[detector] process heartbeat: {self._hb_stalls} stalls "
+              f">= {_STALL_MS} ms (max {self._hb_max_ms:.0f} ms); GC: "
+              f"{', '.join(gcs) if gcs else 'none'}"
+              f"{' (frozen)' if GC_FREEZE_DURING_PLAY else ''}")
         if worst >= 15:
             print("[detector] WARNING: lanes are sampled slower than one "
                   "game frame (p95 >= 15 ms) — fast notes can be missed. "
@@ -437,7 +528,15 @@ class NoteDetector:
         return False
 
     def _focus_loop(self):
+        last = time.perf_counter()
         while not self._stop.wait(FOCUS_POLL_S):
+            now = time.perf_counter()
+            late_ms = (now - last - FOCUS_POLL_S) * 1000.0
+            last = now
+            if late_ms >= _STALL_MS:
+                self._hb_stalls += 1
+            if late_ms > self._hb_max_ms:
+                self._hb_max_ms = late_ms
             self._flush_edges()
             try:
                 focused = self._is_game_foreground()
