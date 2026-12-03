@@ -85,6 +85,17 @@ RELEASE_MIN_BRIGHT = 2
 # lone bright sample that lasts this long is a real (if oddly shaped) end.
 SINGLE_BRIGHT_RELEASE_S = 0.030
 
+# Minimum time a key stays down. A small, fast note (Hard Notes / speed-up
+# modifiers) can cover the strip for about one rendered frame, and the bot
+# then released it one poll later: a field trace showed a 9.5 ms press on
+# the one note a Legendary song missed. If the game samples key state once
+# per frame (16.7 ms at 60 fps), a press shorter than that can fall
+# between two samples. Any press >= one frame spans a sample, so a release
+# that comes sooner is delayed until the key has been down this long.
+# Safe for the next note: same-lane key-up gaps in 9 traced Legendary
+# songs were never below 35 ms. Focus loss / stop still release at once.
+MIN_PRESS_S = 0.020
+
 # Per-poll rhythm trace (diagnostics). When True — or when the environment
 # variable GENSHIN_BOT_RHYTHM_TRACE is set ('1', or a directory path) — every
 # detector writes a CSV of every poll (time, lane, held, the raw blue value

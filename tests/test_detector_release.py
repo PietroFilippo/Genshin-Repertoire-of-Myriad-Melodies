@@ -63,12 +63,14 @@ class FakeInput:
         self.calls.append(('up', key))
 
 
-def run_lane(polls, release_min_bright=2, lone_s=0.030, trace=False):
+def run_lane(polls, release_min_bright=2, lone_s=0.030, trace=False,
+             min_press=0.0):
     """Run one lane over `polls` (each a 4-tuple of colours / None).
     Returns (detector, controller, poll index of every edge)."""
     det = detector.NoteDetector(1, [CX] * 6, HIT_Y, FakeInput(), pid=1)
     det.release_min_bright = release_min_bright
     det.single_bright_release_s = lone_s
+    det.min_press_s = min_press
     det._game_focused = True
     if trace:
         det._trace = {k: detector.collections.deque() for k in detector.KEYS}
@@ -173,6 +175,28 @@ class ReleaseHysteresis(unittest.TestCase):
         _, _, edges = run_lane(polls)
         self.assertEqual(edges, [('down', 0), ('up', 5), ('down', 15),
                                  ('up', 20)])                 # stop sweep
+
+
+class MinimumPress(unittest.TestCase):
+
+    def test_one_frame_note_is_held_to_the_minimum(self):
+        det, ctrl, edges = run_lane([B4, D4, (BRIGHT, BRIGHT, DARK, DARK),
+                                     B4, B4, B4, B4], min_press=0.020)
+        # Pressed at poll 1, release decided at poll 2 (5 ms later), then
+        # the lane sleeps the remaining 15 ms before key_up (the fake
+        # clock's sleep moves the script on by one poll).
+        self.assertEqual(edges[0], ('down', 1))
+        self.assertEqual(edges[1], ('up', 3))
+        self.assertEqual(det._stats['a'].stretched, 1)
+
+    def test_long_press_is_not_delayed(self):
+        det, _, edges = run_lane([D4] * 8 + [B4, B4], min_press=0.020)
+        self.assertEqual(edges, [('down', 0), ('up', 8)])
+        self.assertEqual(det._stats['a'].stretched, 0)
+
+    def test_focus_loss_is_never_delayed(self):
+        _, _, edges = run_lane([D4, UNFOCUSED, UNFOCUSED], min_press=0.020)
+        self.assertEqual(edges, [('down', 0), ('up', 1)])
 
 
 class FailedPixelReads(unittest.TestCase):

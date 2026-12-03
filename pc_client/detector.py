@@ -66,7 +66,7 @@ from pathlib import Path
 
 from config import (KEYS, PIXEL_THRESHOLD, KEY_POLL_DELAY_S, Y_SAMPLE_OFFSETS,
                     RELEASE_MIN_BRIGHT, SINGLE_BRIGHT_RELEASE_S, RHYTHM_TRACE,
-                    LOG_KEY_EDGES, GC_FREEZE_DURING_PLAY)
+                    LOG_KEY_EDGES, GC_FREEZE_DURING_PLAY, MIN_PRESS_S)
 from game_window import same_hwnd
 
 _user32 = ctypes.windll.user32
@@ -252,13 +252,14 @@ class _LaneStats:
     """Per-lane counters. Written only by that lane's thread; read after
     the thread is joined (stop-time summary)."""
 
-    __slots__ = ('hist', 'invalid', 'glints', 'presses')
+    __slots__ = ('hist', 'invalid', 'glints', 'presses', 'stretched')
 
     def __init__(self):
         self.hist = [0] * _HIST_BUCKETS
         self.invalid = 0      # GetPixel failures
         self.glints = 0       # lone bright samples ignored during a hold
         self.presses = 0
+        self.stretched = 0    # presses held up to MIN_PRESS_S
 
     def percentile(self, q):
         total = sum(self.hist)
@@ -304,6 +305,7 @@ class NoteDetector:
         self.y_offsets = list(Y_SAMPLE_OFFSETS)
         self.release_min_bright = RELEASE_MIN_BRIGHT
         self.single_bright_release_s = SINGLE_BRIGHT_RELEASE_S
+        self.min_press_s = MIN_PRESS_S
         # Edges queued by the key loops, printed by the focus thread
         # (deque append / popleft are thread-safe).
         self._edges = collections.deque()
@@ -429,12 +431,14 @@ class NoteDetector:
         invalid = sum(st.invalid for st in stats.values())
         glints = sum(st.glints for st in stats.values())
         presses = sum(st.presses for st in stats.values())
+        stretched = sum(st.stretched for st in stats.values())
         # A gap this long is > 1 frame with no sample at all: a note can
         # be pressed late or skipped. The worst lane's count is shown —
         # a process-wide freeze hits every lane at once.
         stalls = max(sum(st.hist[_STALL_MS:]) for st in stats.values())
         print(f"[detector] poll interval ms p50/p95/max: {lanes}")
-        print(f"[detector] {presses} presses; {glints} single-pixel "
+        print(f"[detector] {presses} presses ({stretched} held to the "
+              f"{self.min_press_s * 1000:.0f} ms minimum); {glints} single-pixel "
               f"glints ignored during holds; {invalid} failed pixel reads; "
               f"{stalls} stalls >= {_STALL_MS} ms")
         worst = max(stats[k].percentile(0.95) for k in KEYS)
@@ -567,6 +571,7 @@ class NoteDetector:
         n_samples = len(ys)
         min_bright = max(1, min(int(self.release_min_bright), n_samples))
         lone_s = self.single_bright_release_s
+        min_press = self.min_press_s
         get_dc = _user32.GetDC
         release_dc = _user32.ReleaseDC
         get_pixel = _gdi32.GetPixel
@@ -584,6 +589,7 @@ class NoteDetector:
         trace_append = trace[key].append if trace else None
 
         held = False
+        down_at = 0.0         # perf time of the current press
         lone_since = 0.0      # start of the current lone-bright run (0: none)
         lone_idx = -1         # which offset that run is on
         invalid_since = 0.0   # start of the current failed-read run (0: none)
@@ -654,6 +660,7 @@ class NoteDetector:
                 if not bright and not invalid and self._game_focused:
                     controller.key_down(key)
                     held = True
+                    down_at = now
                     pressed[key] = True
                     st.presses += 1
                     lone_since = invalid_since = 0.0
@@ -687,6 +694,15 @@ class NoteDetector:
                 else:
                     invalid_since = 0.0
                 if event != _EV_NONE:
+                    # Minimum press: a note that crossed the strip in about
+                    # one frame must still be held long enough for the
+                    # game to sample it. Sleeping here only pauses this
+                    # lane, which is releasing anyway (the next note in a
+                    # lane is >= 35 ms away in practice).
+                    short = min_press - (perf() - down_at)
+                    if short > 0 and not stop.is_set():
+                        st.stretched += 1
+                        sleep(short)
                     controller.key_up(key)
                     held = False
                     pressed[key] = False
