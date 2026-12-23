@@ -34,6 +34,7 @@ The engine does NOT own:
 - State machine (idle / recording / playing). Caller wraps the
   engine and tracks state however it likes.
 """
+import contextlib
 import json
 import os
 import tempfile
@@ -41,8 +42,10 @@ import time
 from pathlib import Path
 
 try:
-    from system_setup import boost_timer, restore_timer
+    from system_setup import boost_timer, precise_playback, restore_timer
 except Exception:                                   # pragma: no cover
+    precise_playback = contextlib.nullcontext
+
     def boost_timer():
         return False
 
@@ -195,6 +198,10 @@ _SPIN_WINDOW = 0.002
 # Longest single sleep chunk => worst-case stop latency. The app's
 # overall stop-latency target is ~500 ms, so 5 ms is free.
 _STOP_POLL = 0.005
+
+# An input this late is reported: half a frame at 120 FPS, enough to land
+# in the wrong frame.
+LATE_MS = 4.0
 
 
 class MacroEngine:
@@ -382,11 +389,19 @@ class MacroEngine:
         macro doesn't leave anything stuck down in-game.
 
         Caller manages state-machine transitions (mark playing on
-        entry, idle on return)."""
+        entry, idle on return).
+
+        Returns a report of the run: `scheduler` ('host' / 'board'),
+        `planned` / `sent` inputs, `completed`, `worst_ms` (how late the
+        latest input went out; None if the backend didn't say),
+        `worst_index` (its event, None if unknown) and `late` (inputs at
+        least LATE_MS late)."""
+        report = {'scheduler': 'host', 'planned': len(self._events),
+                  'sent': 0, 'completed': False, 'worst_ms': None,
+                  'worst_index': None, 'late': 0}
         boosted = False
         held_keys = set()
         held_mouse = set()
-        cancelled = False
         try:
             timed_player = getattr(controller, 'play_timed_macro', None)
             if callable(timed_player):
@@ -402,16 +417,45 @@ class MacroEngine:
                           f"scheduler: {exc}")
                     handled = False
                 if handled:
-                    return
+                    report.update(
+                        scheduler='board',
+                        completed=not (stop_evt is not None
+                                       and stop_evt.is_set()))
+                    board = getattr(controller, 'last_timed_report', None)
+                    if isinstance(board, dict):
+                        report.update(board)
+                    return report
 
             boosted = boost_timer()
+            self._play_on_host(controller, stop_evt, held_keys, held_mouse,
+                               report)
+            return report
+        finally:
+            if boosted:
+                restore_timer()
+            for k in list(held_keys):
+                controller.key_up(k)
+            for b in list(held_mouse):
+                controller.mouse_up(b)
+            for k in rhythm_keys:
+                controller.key_up(k)
+            controller.mouse_up('left')
+            controller.mouse_up('right')
+
+    def _play_on_host(self, controller, stop_evt, held_keys, held_mouse,
+                      report):
+        """The host scheduler: send every event at its time. Updates
+        `held_*` (for the caller's safety sweep) and `report` in place."""
+        worst = 0.0
+        cancelled = False
+        with precise_playback():
             # perf_counter, not time(): time() is wall-clock and also has
             # ~15.6 ms resolution on Windows, so the wait computation itself
             # was coarse. perf_counter is monotonic and high-resolution.
             start = time.perf_counter()
-            for ev in self._events:
+            for index, ev in enumerate(self._events):
                 if stop_evt is not None and stop_evt.is_set():
-                    break
+                    return
                 target = start + ev.get('time', 0.0)
                 # Sleep to just short of the target in short chunks,
                 # then busy-spin the remainder. See the timing notes at
@@ -426,7 +470,7 @@ class MacroEngine:
                         cancelled = True
                         break
                 if cancelled:
-                    break
+                    return
                 device = ev.get('device', 'keyboard')
                 etype = ev.get('event_type')
                 key = ev.get('key', '')
@@ -447,24 +491,26 @@ class MacroEngine:
                     elif etype == 'up':
                         controller.mouse_up(key)
                         held_mouse.discard(key)
-        finally:
-            if boosted:
-                restore_timer()
-            for k in list(held_keys):
-                controller.key_up(k)
-            for b in list(held_mouse):
-                controller.mouse_up(b)
-            for k in rhythm_keys:
-                controller.key_up(k)
-            controller.mouse_up('left')
-            controller.mouse_up('right')
+                # Measured after the send returned: by then Windows has the
+                # input, so this includes the time the call itself took.
+                late = (time.perf_counter() - target) * 1000.0
+                report['sent'] += 1
+                if late >= LATE_MS:
+                    report['late'] += 1
+                if late > worst or report['worst_index'] is None:
+                    worst = max(late, 0.0)
+                    report['worst_ms'] = round(worst, 2)
+                    report['worst_index'] = index
+        report['completed'] = True
 
     @staticmethod
     def play_events(events, controller, stop_evt=None, rhythm_keys=()):
-        """Play an event list without adopting it as this engine's buffer."""
+        """Play an event list without adopting it as this engine's buffer.
+        Returns `play`'s report."""
         engine = MacroEngine()
         engine._events = list(events)
-        engine.play(controller, stop_evt=stop_evt, rhythm_keys=rhythm_keys)
+        return engine.play(controller, stop_evt=stop_evt,
+                           rhythm_keys=rhythm_keys)
 
     # ---- slot I/O ----
 

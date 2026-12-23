@@ -491,6 +491,7 @@ class ArduinoHIDController:
         self._timed_macro_protocol_version = 0
         self._timed_macro_max_events = 0
         self._loaded_timed_signature = None
+        self.last_timed_report = None
         self._unsupported_warned = set()
 
         if cancel_evt is not None and cancel_evt.is_set():
@@ -821,6 +822,10 @@ class ArduinoHIDController:
                     return False
                 self._loaded_timed_signature = signature
 
+            # What MacroEngine adds to its run report. Stays "not completed"
+            # on every exit below that never sees the board's D: line.
+            self.last_timed_report = {'completed': False}
+
             # From the instant S is written, falling back would risk playing
             # the macro twice. Every exit after this point therefore returns
             # True and issues ABORT on uncertainty.
@@ -864,7 +869,9 @@ class ArduinoHIDController:
                                   f"events={parts[1]}, max_late={parts[2]}us, "
                                   f"avg_late={parts[3]}us, >1ms={parts[4]}, "
                                   f">5ms={parts[5]}, runtime={parts[6]}ms")
+                            self._note_timed_report(parts, event_late_us)
                         else:
+                            self.last_timed_report = {'completed': True}
                             print(f"[serial-timed] done: {line}")
                         _log_cdc_cycle_diagnostics(events, event_late_us)
                         return True
@@ -879,6 +886,20 @@ class ArduinoHIDController:
                   "aborting for safety")
             self._abort_timed_macro()
             return True
+
+    def _note_timed_report(self, parts, event_late_us):
+        """Board telemetry -> MacroEngine report fields. The board counts
+        inputs over 5 ms, a little coarser than the engine's LATE_MS."""
+        try:
+            report = {'completed': True, 'sent': int(parts[1]),
+                      'worst_ms': round(int(parts[2]) / 1000.0, 2),
+                      'late': int(parts[5])}
+        except ValueError:
+            report = {'completed': True}
+        if event_late_us:
+            report['worst_index'] = max(range(len(event_late_us)),
+                                        key=event_late_us.__getitem__)
+        self.last_timed_report = report
 
     def _get_key_code(self, key):
         return _key_code(key)

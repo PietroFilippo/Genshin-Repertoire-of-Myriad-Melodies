@@ -580,6 +580,9 @@ class _FakeMacro:
     STATE_RECORDING = 'recording'
     STATE_PLAYING = 'playing'
 
+    def set_hotkeys(self, _hotkeys):
+        pass
+
     def __init__(self, busy=False):
         self.busy = busy
 
@@ -613,6 +616,7 @@ class BridgeBackendTests(unittest.TestCase):
         api._close_confirmed = False
         api._bot = _FakeBot()
         api._macro = _FakeMacro()
+        api._keybinds = mock.Mock(get_bindings=lambda: {})
         p = mock.patch.object(ui, 'save_settings')
         self.save_settings = p.start()
         self.addCleanup(p.stop)

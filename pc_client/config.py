@@ -195,4 +195,8 @@ UI_KEYBINDS_DEFAULT = {
     'macro_stop':   'mouse:x2',  # stop playback
     'macro_save':   'u',         # 1-9; 0 then 1-9 selects slots 10-18
     'macro_load':   'f11',       # 1-9; 0 then 1-9 selects slots 10-18
+    # Count the last macro run. Genshin itself only uses F6 / F7 inside the
+    # Serenitea Pot; Page Up / Down would share scan codes with 9 / 3.
+    'macro_good':   'f6',        # the last run worked
+    'macro_bad':    'f7',        # the last run failed
 }

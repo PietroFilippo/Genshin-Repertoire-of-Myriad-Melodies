@@ -30,7 +30,10 @@ from album import AlbumRunner
 from config import (ALBUM_DIFFICULTY, ALBUM_SONG_COUNT, GAME_WINDOW_TITLE,
                     INPUT_BACKEND_DEFAULT, KEYS, UI_KEYBINDS_DEFAULT)
 from config import ALBUM_DIFFICULTY_COORDS
-from macro_engine import MacroEngine
+from macro_checks import check_events, hotkey_clashes, pressed_inputs
+from macro_engine import LATE_MS, MacroEngine
+from macro_runs import (BAD, FILE_NAME as RUN_TALLY_FILE, GOOD, RESULTS,
+                        RunTally, macro_key)
 from standalone_runner import run_standalone
 from system_setup import boost_timer, restore_timer, set_dpi_aware
 
@@ -140,6 +143,8 @@ ACTION_MACRO_PLAY = 'macro_play'
 ACTION_MACRO_STOP = 'macro_stop'
 ACTION_MACRO_SAVE = 'macro_save'
 ACTION_MACRO_LOAD = 'macro_load'
+ACTION_MACRO_GOOD = 'macro_good'
+ACTION_MACRO_BAD = 'macro_bad'
 ACTION_LABELS = {
     ACTION_START_STOP:   'Start / Stop',
     ACTION_PAUSE:        'Pause / Resume',
@@ -149,12 +154,15 @@ ACTION_LABELS = {
     ACTION_MACRO_STOP:   'Stop Playback',
     ACTION_MACRO_SAVE:   f'Save Slot (1-{MACRO_SLOT_COUNT})',
     ACTION_MACRO_LOAD:   f'Load Slot (1-{MACRO_SLOT_COUNT})',
+    ACTION_MACRO_GOOD:   'Last run worked',
+    ACTION_MACRO_BAD:    'Last run failed',
 }
 # Bot hotkeys — fire while Genshin OR the UI is focused.
 BOT_ACTIONS = (ACTION_START_STOP, ACTION_PAUSE, ACTION_DEBUG)
 # Macro hotkeys — fire only while Genshin is focused (per spec).
 MACRO_ACTIONS = (ACTION_MACRO_RECORD, ACTION_MACRO_PLAY, ACTION_MACRO_STOP,
-                 ACTION_MACRO_SAVE, ACTION_MACRO_LOAD)
+                 ACTION_MACRO_SAVE, ACTION_MACRO_LOAD,
+                 ACTION_MACRO_GOOD, ACTION_MACRO_BAD)
 
 
 def macros_dir():
@@ -2317,6 +2325,27 @@ def _play_alert_sound():
         pass
 
 
+# (frequency Hz, length ms): a rising note for "worked", a low one for
+# "failed", so the user can tell in game which one was counted.
+_RESULT_TONES = {'good': ((988, 60), (1319, 90)), 'bad': ((330, 160),)}
+
+
+def _play_result_sound(result):
+    """Confirm an in-game worked / failed press. Same rules as
+    _play_alert_sound: off-thread, never raises."""
+    def run():
+        try:
+            import winsound
+            for frequency, length in _RESULT_TONES.get(result, ()):
+                winsound.Beep(frequency, length)
+        except Exception:
+            pass
+    try:
+        threading.Thread(target=run, daemon=True, name='macro-tone').start()
+    except Exception:
+        pass
+
+
 # Hotkey-string modifier names -> the names the `keyboard` package reports
 # in hook events (left/right variants differ).
 _CHORD_KEY_ALIASES = {
@@ -2500,6 +2529,25 @@ class MacroController:
         # Event count of the macro currently playing (an active slot's
         # count can differ from the working buffer's).
         self._playing_events = 0
+        # {label: binding} of hotkeys a replayed input could trigger; see
+        # set_hotkeys.
+        self._hotkeys = {}
+        # Worked / failed counts per macro contents, and the last run they
+        # apply to (a dict once anything has been played).
+        self._tally = RunTally(macros_dir() / RUN_TALLY_FILE)
+        self._last_run = None
+        # Slot files as last read: {n: ((mtime, size), info)}. The status
+        # snapshot needs every slot; only changed files are parsed again.
+        self._slot_cache = {}
+        self._slot_cache_lock = threading.Lock()
+        # Contents of the loaded slot's file when the buffer last matched
+        # it. A different key on disk means something else rewrote it.
+        self._loaded_key = ''
+        self._disk_newer = False
+        self._polled_grid = None
+        # Checks for the working macro: (what they were computed for,
+        # sentences, inputs it presses).
+        self._buffer_checks = (None, [], set())
 
     # ---- introspection ----
 
@@ -2526,19 +2574,74 @@ class MacroController:
         if not d.exists():
             return names
         for n in range(1, MACRO_SLOT_COUNT + 1):
-            p = d / f'macro_{n}.json'
-            if not p.exists():
-                continue
-            try:
-                _events, name = MacroEngine.read(p)
-                names[n] = name
-            except Exception:
-                names[n] = ''
+            info = self._slot_info(n)
+            if info is not None:
+                names[n] = info['name']
         return names
+
+    def _slot_info(self, n):
+        """What slot n's file holds: {name, key, events, duration, inputs,
+        checks}; None when the slot is empty. `key` is '' for a file that
+        can't be read. Parsed once per file change."""
+        path = macros_dir() / f'macro_{n}.json'
+        try:
+            st = path.stat()
+        except OSError:
+            with self._slot_cache_lock:
+                self._slot_cache.pop(n, None)
+            return None
+        stamp = (st.st_mtime_ns, st.st_size)
+        with self._slot_cache_lock:
+            cached = self._slot_cache.get(n)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        info = {'name': '', 'key': '', 'events': 0, 'duration': 0.0,
+                'inputs': set(), 'checks': []}
+        try:
+            events, name = MacroEngine.read(path)
+            info.update(name=name, key=macro_key(events),
+                        events=len(events),
+                        duration=max((float(e.get('time') or 0.0)
+                                      for e in events), default=0.0),
+                        inputs=pressed_inputs(events),
+                        checks=check_events(events, name))
+        except Exception:
+            pass
+        with self._slot_cache_lock:
+            self._slot_cache[n] = (stamp, info)
+        return info
+
+    def slot_details(self):
+        """{slot: {events, duration, good, bad, checks}} for the grid."""
+        hotkeys = self._hotkeys
+        out = {}
+        for n in range(1, MACRO_SLOT_COUNT + 1):
+            info = self._slot_info(n)
+            if info is None:
+                continue
+            good, bad = self._tally.counts(info['key'])
+            out[n] = {
+                'events': info['events'],
+                'duration': round(info['duration'], 3),
+                'good': good, 'bad': bad,
+                'checks': (info['checks']
+                           + hotkey_clashes(info['inputs'], hotkeys)),
+            }
+        return out
+
+    def set_hotkeys(self, hotkeys):
+        """Tell the checks which hotkeys a replayed input could trigger:
+        {label: binding}, or {} for a backend whose inputs never reach our
+        listener (Arduino)."""
+        hotkeys = dict(hotkeys or {})
+        if hotkeys != self._hotkeys:
+            self._hotkeys = hotkeys
+            self._emit()
 
     # Slot-grid fields come from slot files, read outside `_lock`; every
     # other status field is in-memory state (see _core_status_locked).
-    _SLOT_STATUS_FIELDS = ('macro_slots', 'macro_slot_names')
+    _SLOT_STATUS_FIELDS = ('macro_slots', 'macro_slot_names',
+                           'macro_slot_info')
 
     def snapshot(self):
         """Status fields the UI drain pushes to JS.
@@ -2554,6 +2657,7 @@ class MacroController:
             snap = self._core_status_locked()
         snap['macro_slots'] = self.list_slots()
         snap['macro_slot_names'] = self.slot_names()
+        snap['macro_slot_info'] = self.slot_details()
         return snap
 
     def _core_status_locked(self):
@@ -2586,7 +2690,29 @@ class MacroController:
             'macro_rev': self._buffer_rev,
             # Last user-actionable failure ('' = none).
             'macro_error': self._error,
+            # The run the worked / failed marks apply to (None = nothing
+            # played yet) and what to know about the working macro.
+            'macro_last_run': self._last_run_status_locked(),
+            'macro_checks': self._buffer_checks_locked(),
+            # The loaded slot's file was rewritten by something else while
+            # the working macro has unsaved changes.
+            'macro_disk_newer': bool(self._disk_newer
+                                     and self._engine.is_dirty()),
         }
+
+    def _buffer_checks_locked(self):
+        if self._state == self.STATE_RECORDING:
+            return []
+        loaded = self._engine.loaded_slot()
+        info = self._slot_info(loaded) if loaded else None
+        name = info['name'] if info else ''
+        subject = (self._buffer_rev, name)
+        if self._buffer_checks[0] != subject:
+            events = self._engine.events
+            self._buffer_checks = (subject, check_events(events, name),
+                                   pressed_inputs(events))
+        return (self._buffer_checks[1]
+                + hotkey_clashes(self._buffer_checks[2], self._hotkeys))
 
     def _pending_status_locked(self):
         action = self._pending_action
@@ -3103,6 +3229,7 @@ class MacroController:
                 return _macro_refused('busy')
             if self._is_repeated_play_trigger_locked(('buffer', None)):
                 return _macro_refused('debounce')
+            self._follow_disk_locked()
             # Wait out a pending stop so the buffer Play button behaves
             # like the slot hotkeys — see the docstring above.
             with self._lock:
@@ -3251,36 +3378,217 @@ class MacroController:
         self._playing_name = name or ''
         self._playing_source = source
         self._playing_events = len(events)
+        if source == 'buffer':
+            # For the result strip: where the working macro came from.
+            slot_shown = self._engine.loaded_slot() or 0
+            info = self._slot_info(slot_shown) if slot_shown else None
+            name_shown = info['name'] if info else ''
+        else:
+            slot_shown, name_shown = slot or 0, name or ''
+        run = {
+            'gen': self._play_gen, 'slot': slot_shown, 'name': name_shown,
+            # Edited since it was loaded: not what the slot holds.
+            'edited': source == 'buffer' and self._engine.is_dirty(),
+            'key': macro_key(events), 'mark': '', 'active': True,
+            'planned': len(events), 'sent': 0, 'completed': False,
+            'worst_ms': None, 'late': 0,
+        }
+        self._last_run = run
         self._play_thread = threading.Thread(
             target=self._play_run,
-            args=(controller, events, self._stop_play_evt, slot, name, source),
+            args=(controller, events, self._stop_play_evt, slot, name, source,
+                  run),
             daemon=True, name='macro-play')
         self._play_thread.start()
 
-    def _play_run(self, controller, events, stop_evt, slot, name, source):
+    def _play_run(self, controller, events, stop_evt, slot, name, source,
+                  run):
         label = f"slot {slot}"
         if name:
             label += f" ({name!r})"
         if source == 'buffer':
             label = 'current buffer'
         print(f"[macro] playing {len(events)} events from {label}")
+        report = None
         try:
             # Engine iterates events, sleeps cancellably, dispatches to
             # the controller, and releases held macro inputs on exit.
-            MacroEngine.play_events(events, controller, stop_evt=stop_evt,
-                                    rhythm_keys=KEYS)
+            report = MacroEngine.play_events(
+                events, controller, stop_evt=stop_evt, rhythm_keys=KEYS)
         except Exception as e:
             print(f"[macro] playback error: {e}")
         finally:
             with self._lock:
+                run['active'] = False
+                if isinstance(report, dict):
+                    for field in ('sent', 'completed', 'worst_ms', 'late'):
+                        run[field] = report.get(field, run[field])
                 if self._stop_play_evt is stop_evt:
                     self._state = self.STATE_IDLE
                     self._playing_slot = None
                     self._playing_name = ''
                     self._playing_source = ''
                     self._playing_events = 0
+            if report is not None:
+                print(f"[macro] {self._timing_line(report, events)}")
             print("[macro] playback finished")
             self._emit()
+
+    @staticmethod
+    def _timing_line(report, events):
+        """One log line saying whether the inputs went out on time, so a
+        failed run can be blamed on the right side."""
+        planned = report.get('planned') or len(events)
+        board = report.get('scheduler') == 'board'
+        if not report.get('completed'):
+            if board:
+                return 'timing: the Arduino did not finish the macro'
+            line = (f"timing: stopped after {report.get('sent', 0)} of "
+                    f"{planned} inputs")
+        else:
+            line = f"timing: {planned} inputs{' (Arduino)' if board else ''}"
+        worst = report.get('worst_ms')
+        if worst is None:
+            return line + ', no timing data'
+        if worst < LATE_MS:
+            return line + f", all on time (latest {worst:.1f} ms late)"
+        where = ''
+        index = report.get('worst_index')
+        if isinstance(index, int) and 0 <= index < len(events):
+            ev = events[index]
+            where = (f" at {float(ev.get('time') or 0.0):.3f} s "
+                     f"({ev.get('key')} {ev.get('event_type')})")
+        late = report.get('late') or 1
+        return line + (f", {late} LATE by {LATE_MS:.0f} ms or more; the worst "
+                       f"was {worst:.1f} ms{where}")
+
+    # ---- did it work? ----
+
+    def _last_run_status_locked(self):
+        run = self._last_run
+        if run is None:
+            return None
+        out = {k: v for k, v in run.items() if k != 'key'}
+        out['good'], out['bad'] = self._tally.counts(run['key'])
+        return out
+
+    def mark_run(self, result, toggle=False, sound=False):
+        """Count the last run as 'good' (worked) or 'bad' (failed).
+
+        One result per run: marking it again with the other result moves
+        it, so a slip is fixed by pressing the right key. The same result
+        twice changes nothing, unless `toggle` (the UI buttons) is set,
+        which takes the mark back. While a macro plays, the last run is
+        the one playing."""
+        if result not in RESULTS:
+            return _macro_refused('bad_result')
+        with self._lock:
+            run = self._last_run
+            if run is None:
+                print("[macro] nothing to count yet - play a macro first")
+                return _macro_refused('no_run', 'Nothing to count yet. Play '
+                                                'a macro first.')
+            old = run['mark']
+            new = result
+            if old == result:
+                if not toggle:
+                    new = old
+                else:
+                    new = ''
+            run['mark'] = new
+            good, bad = self._tally.move(run['key'], old, new,
+                                         name=run['name'])
+            slot = run['slot']
+        if sound:
+            _play_result_sound(result)
+        where = f"slot {slot}" if slot else 'the macro'
+        said = {GOOD: 'worked', BAD: 'failed', '': 'not counted'}[new]
+        print(f"[macro] last run of {where}: {said} - "
+              f"{good} of {good + bad} worked")
+        self._emit()
+        return _macro_ok(mark=new, good=good, bad=bad)
+
+    def reset_tally(self, n=None):
+        """Forget the counts of slot n's macro, or of the last run's."""
+        if n is None:
+            with self._lock:
+                key = self._last_run['key'] if self._last_run else ''
+        else:
+            n_int = self._slot_number(n)
+            info = self._slot_info(n_int) if n_int else None
+            key = info['key'] if info else ''
+        if not key:
+            return _macro_refused('no_run')
+        with self._lock:
+            self._tally.reset(key)
+            if self._last_run is not None and self._last_run['key'] == key:
+                self._last_run['mark'] = ''
+        print("[macro] run counts reset")
+        self._emit()
+        return _macro_ok()
+
+    # ---- following slot files changed by something else ----
+
+    def _follow_disk_locked(self):
+        """The loaded slot's file was rewritten outside the app: take the
+        new version, unless that would drop unsaved changes. Caller holds
+        `_command_lock`; only acts while idle. True if it reloaded."""
+        with self._lock:
+            slot = self._engine.loaded_slot()
+            if self._state != self.STATE_IDLE or not slot:
+                self._disk_newer = False
+                return False
+        info = self._slot_info(slot)
+        # '' = missing or unreadable (perhaps being written right now).
+        if info is None or not info['key'] or info['key'] == self._loaded_key:
+            if info is not None and info['key']:
+                self._disk_newer = False
+            return False
+        with self._lock:
+            if self._engine.is_dirty():
+                if not self._disk_newer:
+                    print(f"[macro] slot {slot} changed on disk - keeping "
+                          "your unsaved version; Load the slot to get the "
+                          "new one")
+                self._disk_newer = True
+                return False
+            try:
+                self._engine.load(macros_dir() / f'macro_{slot}.json',
+                                  slot=slot)
+            except Exception as e:
+                print(f"[macro] couldn't reload slot {slot}: {e}")
+                return False
+            self._loaded_key = macro_key(self._engine.events)
+            self._disk_newer = False
+            self._buffer_rev += 1
+            count = self._engine.event_count()
+        print(f"[macro] slot {slot} changed on disk - reloaded, {count} "
+              "events")
+        return True
+
+    def poll_disk(self):
+        """Called about once a second by the UI: pick up slot files that
+        changed outside the app. Cheap when nothing did (18 stats), never
+        waits for a running command."""
+        folder = macros_dir()
+        grid = []
+        for n in range(1, MACRO_SLOT_COUNT + 1):
+            try:
+                st = (folder / f'macro_{n}.json').stat()
+                grid.append((n, st.st_mtime_ns, st.st_size))
+            except OSError:
+                pass
+        if grid == self._polled_grid or self._state != self.STATE_IDLE:
+            return False
+        if not self._command_lock.acquire(blocking=False):
+            return False                # next poll
+        try:
+            self._follow_disk_locked()
+        finally:
+            self._command_lock.release()
+        self._polled_grid = grid
+        self._emit()
+        return True
 
     # ---- slots ----
 
@@ -3343,6 +3651,8 @@ class MacroController:
             if rev == self._buffer_rev:
                 prev = self._engine.loaded_slot() or 0
                 self._engine.mark_saved(n_int)
+                self._loaded_key = macro_key(self._engine.events)
+                self._disk_newer = False
                 if prev != n_int:
                     # The buffer now belongs to another slot: that is a
                     # buffer-identity change, so an editor pinned to the
@@ -3394,6 +3704,8 @@ class MacroController:
                                                  f"{n_int}: {e}")
                 else:
                     load_error = None
+                    self._loaded_key = macro_key(self._engine.events)
+                    self._disk_newer = False
                     self._buffer_rev += 1
                     self._discard_armed = None
                     count = self._engine.event_count()

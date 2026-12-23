@@ -126,7 +126,8 @@ def _release_ll_hooks():
 import ui_core
 from config import (ALBUM_DIFFICULTY, ALBUM_DIFFICULTY_COORDS,
                     ALBUM_SONG_COUNT, INPUT_BACKEND_DEFAULT)
-from ui_core import (ACTION_DEBUG, ACTION_MACRO_LOAD, ACTION_MACRO_PLAY,
+from ui_core import (ACTION_DEBUG, ACTION_LABELS, ACTION_MACRO_BAD,
+                     ACTION_MACRO_GOOD, ACTION_MACRO_LOAD, ACTION_MACRO_PLAY,
                      ACTION_MACRO_RECORD, ACTION_MACRO_SAVE,
                      ACTION_MACRO_STOP, ACTION_PAUSE, ACTION_START_STOP,
                      ACTIVE_MACRO_COUNT, BOT_ACTIONS, BotController,
@@ -540,6 +541,8 @@ RESIZE_START_WAIT_S = 2.0
 # How often the drain refreshes the remembered restored rect (one
 # GetWindowRect + IsIconic + IsZoomed — kernel reads, no messages).
 WINDOW_RECT_POLL_S = 1.0
+# How often slot files are checked for changes made outside the app.
+MACRO_DISK_POLL_S = 1.0
 # A remembered rect counts as on-screen at launch only if this much of
 # its titlebar strip (logical px) lies inside some monitor's work area —
 # the titlebar is the only way to move a frameless window back.
@@ -1696,8 +1699,19 @@ class BridgeApi:
                     except Exception as e:
                         print(f"[ui] backend close error during switch: {e}")
         self._enqueue_status({'input_backend': name})
+        self._sync_macro_hotkeys()
         print(f"[ui] input backend set to {name!r}")
         return {'ok': True}
+
+    def macro_mark_run(self, result):
+        """Worked / Failed buttons: count the last macro run as 'good' or
+        'bad'. Pressing the button that is already on takes it back."""
+        return dict(self._macro.mark_run(str(result or ''), toggle=True))
+
+    def macro_reset_tally(self, n=None):
+        """Forget the worked / failed counts of slot `n`'s macro (None =
+        the macro that ran last)."""
+        return dict(self._macro.reset_tally(n))
 
     def macro_get_events(self):
         """Buffer for the events editor: {'events': [{time, device, key,
@@ -2746,6 +2760,10 @@ class BridgeApi:
                                 self._hotkey_macro_save, 'game'),
             ACTION_MACRO_LOAD: (kb.get(ACTION_MACRO_LOAD),
                                 self._hotkey_macro_load, 'game'),
+            ACTION_MACRO_GOOD: (kb.get(ACTION_MACRO_GOOD),
+                                self._hotkey_macro_good, 'game'),
+            ACTION_MACRO_BAD: (kb.get(ACTION_MACRO_BAD),
+                               self._hotkey_macro_bad, 'game'),
         }
         for pos, item in enumerate(actives, start=1):
             if pos > ACTIVE_MACRO_COUNT:
@@ -2765,7 +2783,25 @@ class BridgeApi:
                 print(f"[ui] bound {act:16} -> {hk!r}")
         except Exception:
             pass
+        self._sync_macro_hotkeys()
         return desired
+
+    def _sync_macro_hotkeys(self):
+        """Tell the macro checks which hotkeys a replayed input can set
+        off. Only the Software backend's inputs reach our own listener."""
+        with self._lock:
+            backend = self._settings.get('input_backend',
+                                         INPUT_BACKEND_DEFAULT)
+        hotkeys = {}
+        if backend == 'software':
+            for action, binding in self._keybinds.get_bindings().items():
+                if action.startswith('macro_active_'):
+                    pos = int(action.rsplit('_', 1)[1])
+                    label = f'Active macro {self._active_letter(pos - 1)}'
+                else:
+                    label = ACTION_LABELS.get(action, action)
+                hotkeys[label] = binding
+        self._macro.set_hotkeys(hotkeys)
 
     # Hotkey callbacks run on KeybindManager's hotkey-dispatch worker
     # thread (never on the keyboard/mouse listener thread).
@@ -2848,6 +2884,14 @@ class BridgeApi:
     def _hotkey_macro_stop(self):
         self._log_hotkey('macro_stop')
         self._macro.stop_play()
+
+    def _hotkey_macro_good(self):
+        self._log_hotkey('macro_good')
+        self._macro.mark_run('good', sound=True)
+
+    def _hotkey_macro_bad(self):
+        self._log_hotkey('macro_bad')
+        self._macro.mark_run('bad', sound=True)
 
     def _hotkey_macro_save(self):
         self._log_hotkey('macro_save')
@@ -3069,6 +3113,7 @@ class BridgeApi:
         last_health_check = 0.0
         last_window_poll = 0.0
         last_rect_poll = 0.0
+        last_disk_poll = 0.0
         game_window_found = False
         while not self._drain_stop.is_set():
             try:
@@ -3088,6 +3133,9 @@ class BridgeApi:
                 if time.monotonic() - last_rect_poll >= WINDOW_RECT_POLL_S:
                     last_rect_poll = time.monotonic()
                     self._track_window_rect()     # never raises
+                if time.monotonic() - last_disk_poll >= MACRO_DISK_POLL_S:
+                    last_disk_poll = time.monotonic()
+                    self._macro.poll_disk()
                 debug = self._sync_debug_opts()
                 lanes = self._read_lanes()
                 with self._status_lock:
