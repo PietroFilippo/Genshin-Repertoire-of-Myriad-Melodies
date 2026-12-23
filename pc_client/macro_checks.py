@@ -97,7 +97,9 @@ LOCKOUT_FRAMES = 9
 # dash that started the spin; it repeats every revolution.
 LOCKOUT_START = 113.6
 JITTER = 1.3                # 1-sigma run-to-run spread, frames
-MIN_MARGIN = 4.0            # frames a dash should keep from either edge
+# Frames a dash should keep from either edge: closer than this, 1% or more of
+# the runs would get a plain dash.
+MIN_MARGIN = 3.0
 
 # Two dashes within 0.8 s put the dash on a 1.5 s cooldown. 33 ms past it
 # still failed now and then in game, so ask for ten frames.
@@ -208,9 +210,8 @@ def mavuika_problems(events):
             chance = refusal_probability(gap) * 100
             out.append(f"The dash at {entry['dash']:.2f} s comes "
                        f"{gap * 1000:.0f} ms after the last one, {when}. "
-                       + (f"About {chance:.0f}% of runs would get a plain "
-                          "dash." if chance >= 1 else
-                          "It leaves almost no margin."))
+                       f"About {chance:.0f}% of runs would get a plain "
+                       "dash.")
     return out
 
 
