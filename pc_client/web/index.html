@@ -208,9 +208,26 @@
                       data-help="Record key presses and mouse-button clicks inside Genshin and play them back through the selected input backend. Cursor movement and the scroll wheel are not recorded. Recording only captures while Genshin is focused; alt-tabbing pauses capture (keys you were already holding still record their release). Play from this tab first switches to Genshin and refuses if the game isn't running. The macro hotkeys only fire inside the game. With the Software backend, replayed keys and clicks can trigger your own macro hotkeys if they share a key or button — bind hotkeys to keys the macro doesn't use.">?</span>
             </div>
         </div>
-        <div class="notice flat" id="macro-notice" role="alert" hidden>
-            <div><b id="macro-notice-lead">Couldn’t do that.</b> <span id="macro-notice-msg"></span></div>
-            <button type="button" class="link" data-goto="logs">View logs</button>
+        <div class="mstrips">
+            <div class="notice flat" id="macro-notice" role="alert" hidden>
+                <div><b id="macro-notice-lead">Couldn’t do that.</b> <span id="macro-notice-msg"></span></div>
+                <button type="button" class="link" data-goto="logs">View logs</button>
+            </div>
+            <div class="last-run" id="last-run" hidden>
+                <div class="lr-what">
+                    <b id="lr-lead">Last run</b>
+                    <span class="lr-name" id="lr-name"></span>
+                    <span class="lr-timing" id="lr-timing"></span>
+                </div>
+                <div class="lr-mark" role="group" aria-label="Did the last run work?">
+                    <span class="lr-score" id="lr-score"></span>
+                    <button type="button" class="btn sm lr-good" id="lr-good" aria-pressed="false">Worked</button>
+                    <button type="button" class="btn sm lr-bad" id="lr-bad" aria-pressed="false">Failed</button>
+                    <button type="button" class="link" id="lr-reset">Reset</button>
+                    <span class="help" tabindex="0" aria-label="Run count info"
+                          data-help="Say whether each run worked, here or with the two hotkeys in the game (a high tone counts it as worked, a low one as failed). Each run counts once; pressing the other one changes it. The count belongs to this exact version of the macro: change its timing and a new count starts, put the old version back and its count returns.">?</span>
+                </div>
+            </div>
         </div>
 
         <section class="card" id="slots-card">
@@ -218,27 +235,27 @@
                 <span class="card-t">Saved macros</span>
                 <span class="card-sub" id="slots-sub" data-default="hover a slot for Load · Save · Rename · Clear">hover a slot for Load · Save · Rename · Clear</span>
                 <span class="right"><span class="help" tabindex="0" aria-label="Slot info"
-                      data-help="18 slots on disk. Load reads a slot into the working macro (gold ring = where the working macro came from) and asks first if that would discard unsaved work. Save writes the working macro into a slot and asks for a name. Rename changes the name only. Clear deletes the slot and unassigns any active macro using it. A/B/C marks show which slots are assigned to active hotkeys. Keyboard: Tab to a slot, Enter loads it; its actions are reachable with Tab.">?</span></span>
+                      data-help="18 slots on disk. Load reads a slot into the working macro (gold ring = where the working macro came from) and asks first if that would discard unsaved work. Save writes the working macro into a slot and asks for a name. Rename changes the name only. Clear deletes the slot and unassigns any active macro using it. A/B/C marks show which slots are assigned to active hotkeys. 9/10 means nine of ten counted runs worked; ! means there is something to check, shown when you point at the slot. Keyboard: Tab to a slot, Enter loads it; its actions are reachable with Tab.">?</span></span>
             </div>
             <div class="slots" id="slot-grid">
-                <div class="slot" data-slot="1" tabindex="0"><span class="n">01</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="2" tabindex="0"><span class="n">02</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="3" tabindex="0"><span class="n">03</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="4" tabindex="0"><span class="n">04</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="5" tabindex="0"><span class="n">05</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="6" tabindex="0"><span class="n">06</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="7" tabindex="0"><span class="n">07</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="8" tabindex="0"><span class="n">08</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="9" tabindex="0"><span class="n">09</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="10" tabindex="0"><span class="n">10</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="11" tabindex="0"><span class="n">11</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="12" tabindex="0"><span class="n">12</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="13" tabindex="0"><span class="n">13</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="14" tabindex="0"><span class="n">14</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="15" tabindex="0"><span class="n">15</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="16" tabindex="0"><span class="n">16</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="17" tabindex="0"><span class="n">17</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
-                <div class="slot" data-slot="18" tabindex="0"><span class="n">18</span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="1" tabindex="0"><span class="n">01</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="2" tabindex="0"><span class="n">02</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="3" tabindex="0"><span class="n">03</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="4" tabindex="0"><span class="n">04</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="5" tabindex="0"><span class="n">05</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="6" tabindex="0"><span class="n">06</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="7" tabindex="0"><span class="n">07</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="8" tabindex="0"><span class="n">08</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="9" tabindex="0"><span class="n">09</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="10" tabindex="0"><span class="n">10</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="11" tabindex="0"><span class="n">11</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="12" tabindex="0"><span class="n">12</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="13" tabindex="0"><span class="n">13</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="14" tabindex="0"><span class="n">14</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="15" tabindex="0"><span class="n">15</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="16" tabindex="0"><span class="n">16</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="17" tabindex="0"><span class="n">17</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
+                <div class="slot" data-slot="18" tabindex="0"><span class="n">18</span><span class="sc"></span><span class="name">Empty</span><span class="ab"></span><span class="acts"></span></div>
             </div>
         </section>
 
@@ -292,6 +309,8 @@
                 <div class="hk-row" data-action="macro_stop"><span>Stop playback</span><button type="button" class="key" aria-label="Stop playback hotkey">—</button></div>
                 <div class="hk-row" data-action="macro_save"><span>Save to slot…</span><button type="button" class="key" aria-label="Save hotkey">—</button></div>
                 <div class="hk-row" data-action="macro_load"><span>Load slot…</span><button type="button" class="key" aria-label="Load hotkey">—</button></div>
+                <div class="hk-row" data-action="macro_good"><span>Last run worked</span><button type="button" class="key" aria-label="Last run worked hotkey">—</button></div>
+                <div class="hk-row" data-action="macro_bad"><span>Last run failed</span><button type="button" class="key" aria-label="Last run failed hotkey">—</button></div>
             </div>
             <div class="hint" id="macro-pending">Save / Load: press the key, then 1–9 for slots 1–9, or 0 then 1–9 for slots 10–18. Esc cancels.</div>
         </section>
@@ -302,14 +321,23 @@
                 <span class="card-sub" id="evt-count">0 in the working macro</span>
                 <span class="right">
                     <span class="tag" id="evt-dirty-tag" hidden>unsaved edits</span>
-                    <button type="button" class="btn sm" id="evt-toggle">Show</button>
+                    <span class="btn-pair" id="evt-history" hidden>
+                        <button type="button" class="btn sm" id="evt-undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>↶</button>
+                        <button type="button" class="btn sm" id="evt-redo" aria-label="Redo" title="Redo (Ctrl+Y)" disabled>↷</button>
+                    </span>
+                    <button type="button" class="btn sm" id="evt-toggle">Edit</button>
                     <button type="button" class="btn sm" id="evt-add" disabled>+ Add</button>
                     <button type="button" class="btn sm" id="evt-discard" disabled>Discard</button>
                     <button type="button" class="btn sm go" id="evt-save" disabled>Save changes</button>
                     <span class="help" tabindex="0" aria-label="Events info"
-                          data-help="Each row is one key or mouse press/release at a time in seconds from the start. Edit inline. Save changes replaces the working macro and, if a slot is loaded, writes back to that slot; if a different macro was loaded or recorded since you started editing, it refuses instead of overwriting. Rows with an unknown key or button are dropped on save. Discard reverts your edits. Rows are sorted by time on save.">?</span>
+                          data-help="The bars show what the macro holds and when; click one to edit it. In the list, each row is one key or mouse press/release. Gap is the wait since the row above: changing it moves that row and everything after it, so the rest of the macro keeps its timing. Time moves only that row. Save changes replaces the working macro and, if a slot is loaded, writes back to that slot; if a different macro was loaded or recorded since you started editing, it refuses instead of overwriting. Rows with an unknown key or button are dropped on save. Discard reverts your edits. Rows are sorted by time on save.">?</span>
                 </span>
             </div>
+            <div class="checks" id="macro-checks" hidden>
+                <b>Worth checking</b>
+                <ul id="macro-checks-list"></ul>
+            </div>
+            <div class="tl" id="timeline" hidden></div>
             <div class="evt-empty" id="evt-placeholder" hidden>Recording… the list fills in when you stop.</div>
             <div class="evt-wrap" id="evt-list-wrapper" hidden>
                 <table class="evt">
@@ -317,8 +345,9 @@
                         <tr>
                             <th class="i">#</th>
                             <th class="th-time">Time (s)</th>
+                            <th class="th-gap" title="The wait since the row above. Changing it moves this row and every row after it.">Gap (ms)</th>
                             <th class="th-device">Device <span class="help help-th" tabindex="0" aria-label="Device &amp; key info"
-                                  data-help="Device sets what the Key column means. keyboard: the key name — letters (a, s, d), modifiers (shift, ctrl, alt) or special keys (space, enter, esc, tab, backspace, delete, up, down, left, right, f1–f12, home, end, page up, page down, insert). mouse: the button name — left, right, middle, x (Mouse 4) or x2 (Mouse 5).">?</span></th>
+                                  data-help="Device sets what the Key column means. key: the key name — letters (a, s, d), modifiers (shift, ctrl, alt) or special keys (space, enter, esc, tab, backspace, delete, up, down, left, right, f1–f12, home, end, page up, page down, insert). mouse: the button name — left, right, middle, x (Mouse 4) or x2 (Mouse 5).">?</span></th>
                             <th class="th-key">Key</th>
                             <th class="th-event">Event <span class="help help-th" tabindex="0" aria-label="Event type info"
                                   data-help="down: press. up: release. double: mouse double-click, replayed as a single down (the controller has no double-click primitive). Recordings only produce down/up; double is accepted on hand-edit so you can paste in raw events from elsewhere.">?</span></th>

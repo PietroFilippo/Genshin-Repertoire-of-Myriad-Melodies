@@ -202,11 +202,15 @@ def mavuika_problems(events):
                        f"may still be on cooldown (allow {floor * 1000:.0f} "
                        "ms).")
         elif margin_frames(gap) < MIN_MARGIN:
+            when = ("while she can't cancel out of her spin"
+                    if margin_frames(gap) <= 0 else
+                    "right next to the moment she can't cancel her spin")
+            chance = refusal_probability(gap) * 100
             out.append(f"The dash at {entry['dash']:.2f} s comes "
-                       f"{gap * 1000:.0f} ms after the last one, while she "
-                       "can't cancel out of her spin. About "
-                       f"{refusal_probability(gap) * 100:.0f}% of runs would "
-                       "get a plain dash.")
+                       f"{gap * 1000:.0f} ms after the last one, {when}. "
+                       + (f"About {chance:.0f}% of runs would get a plain "
+                          "dash." if chance >= 1 else
+                          "It leaves almost no margin."))
     return out
 
 

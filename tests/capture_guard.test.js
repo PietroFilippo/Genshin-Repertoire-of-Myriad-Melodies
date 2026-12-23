@@ -2,6 +2,7 @@
 // pc_client/web/app.js (HK1 / HK2), plus the titlebar close confirmation and
 // the input-backend fallback. Loads the real app.js into a vm with a
 // minimal fake DOM + fake pywebview bridge, then drives the flows.
+// The macro editor / timeline / last-run logic is covered at the end.
 //
 // Run:  node tests/capture_guard.test.js      (exit code 0 = pass)
 // Also run by tests/test_ux_hotkeys.py when node is on PATH.
@@ -414,6 +415,77 @@ test('initial state without input_backend seeds software', async () => {
     assert.strictEqual(
         vm.runInContext('(STATE.lastStatus || {}).input_backend', env.sandbox),
         'software');
+});
+
+// --- macro editor, timeline, last run ----------------------------------------
+
+function editorEnv(events) {
+    const env = makeEnv();
+    env.sandbox.__events = events;
+    vm.runInContext(`evtState.visible = true; evtState.rev = 1;
+        evtState.working = cloneEvents(__events);
+        evtState.base = eventsSig(evtState.working);`, env.sandbox);
+    env.run = (code) => JSON.parse(vm.runInContext(`JSON.stringify(${code})`, env.sandbox));
+    env.times = () => env.run('evtState.working.map((e) => +e.time.toFixed(3))');
+    return env;
+}
+
+const HOLD = [
+    { time: 0, device: 'mouse', key: 'left', event_type: 'down' },
+    { time: 0.3, device: 'mouse', key: 'left', event_type: 'up' },
+    { time: 0.5, device: 'keyboard', key: 'left shift', event_type: 'down' },
+    { time: 0.6, device: 'keyboard', key: 'left shift', event_type: 'up' },
+];
+
+test('changing a gap moves that row and everything after it', async () => {
+    const env = editorEnv(HOLD);
+    assert.deepStrictEqual(env.run('[0, 1, 2, 3].map(gapMs)'), [0, 300, 200, 100]);
+    vm.runInContext('setGap(2, 450)', env.sandbox);
+    assert.deepStrictEqual(env.times(), [0, 0.3, 0.75, 0.85]);
+    assert.strictEqual(env.run('evtState.jsDirty'), true);
+});
+
+test('undo and redo walk the edits, and undoing all of them is clean', async () => {
+    const env = editorEnv(HOLD);
+    vm.runInContext('setGap(1, 310); setGap(3, 90);', env.sandbox);
+    const edited = env.times();
+    vm.runInContext('undoEdit(); undoEdit();', env.sandbox);
+    assert.deepStrictEqual(env.times(), [0, 0.3, 0.5, 0.6]);
+    assert.strictEqual(env.run('evtState.jsDirty'), false);
+    vm.runInContext('redoEdit(); redoEdit();', env.sandbox);
+    assert.deepStrictEqual(env.times(), edited);
+    assert.strictEqual(env.run('evtState.jsDirty'), true);
+});
+
+test('a new edit drops the redo history', async () => {
+    const env = editorEnv(HOLD);
+    vm.runInContext('setGap(1, 310); undoEdit(); setGap(1, 320);', env.sandbox);
+    assert.strictEqual(env.run('evtState.redo.length'), 0);
+});
+
+test('timeline: one lane per input, held to the end if never released', async () => {
+    const env = editorEnv(HOLD.concat([
+        { time: 0.7, device: 'keyboard', key: 'w', event_type: 'down' },
+        { time: 1, device: 'mouse', key: 'right', event_type: 'up' },
+    ]));
+    const tl = env.run(`(() => { const t = timelineLanes(evtState.working);
+        return { end: t.end, lanes: t.lanes.map((l) => [l.label, l.bars.map((b) => [b.from, b.to, b.row])]) }; })()`);
+    assert.strictEqual(tl.end, 1);
+    assert.deepStrictEqual(tl.lanes, [
+        ['Left Click', [[0, 0.3, 0]]],
+        ['Left shift', [[0.5, 0.6, 2]]],
+        ['W', [[0.7, 1, 4]]],
+    ]);
+});
+
+test('last run says whether the app was late', async () => {
+    const env = editorEnv(HOLD);
+    const text = (run) => env.run(`runTimingText(${JSON.stringify(run)})`).text;
+    assert.strictEqual(text({ completed: true, worst_ms: 0.3, late: 0 }), 'inputs on time');
+    assert.strictEqual(text({ completed: true, worst_ms: 9.71, late: 1 }), '1 input late, up to 9.7 ms');
+    assert.strictEqual(text({ completed: false, worst_ms: 0.1, late: 0 }), 'stopped early');
+    assert.strictEqual(text({ completed: true, worst_ms: null, late: 0 }), '');
+    assert.strictEqual(text({ active: true }), 'playing now');
 });
 
 (async () => {

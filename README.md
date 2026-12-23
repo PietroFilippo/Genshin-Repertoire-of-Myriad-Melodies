@@ -4,7 +4,7 @@ Automates Genshin Impact's **Repertoire of Myriad Melodies** rhythm minigame. It
 
 - **Standalone** plays whatever song you have open until you stop it.
 - **Album** plays a whole country album page (up to 12 songs) at the difficulties you pick. It can skip songs already at Canorus and shows a live progress bar.
-- **Macros** records key presses and mouse-button clicks in-game and replays them. You get 18 named save slots, three "active macro" hotkeys and an inline event editor.
+- **Macros** records key presses and mouse-button clicks in-game and replays them. You get 18 named save slots, three "active macro" hotkeys, an event editor with a timeline, and a count of how often each macro worked.
 
 The bot only presses keys while Genshin is the focused window. If you alt-tab away it releases every lane key and waits until you click back into the game.
 
@@ -82,7 +82,11 @@ Use it for repetitive in-game routines the bot doesn't cover, such as dialogue m
 - **Play** switches to Genshin first, then replays the events with their original timing. If the game isn't running or can't be focused, it refuses and shows a message. **Stop** ends playback.
 - **Saved macros (slots 1–18):** hover a slot for Load / Save / Rename / Clear, or use **Save to slot…** to pick a slot and name it. It warns before overwriting, including when an active macro plays that slot. A gold ring marks the slot the current macro came from, and A/B/C marks show which slots are used by active macros.
 - **Active macros:** give up to three saved slots their own in-game hotkeys (unbound by default). Only one macro plays at a time. Choose whether another active hotkey is **ignored** or **interrupts** the current macro.
-- **Events editor:** **Show** lists every event; edit time, device, key and type inline, add rows with **+ Add** and delete them with **×**. **Save changes** sorts by time and writes back to the loaded slot. It refuses if a different macro was loaded or recorded in the meantime, and drops rows with an unknown key or button. **Discard** reverts your edits.
+- **Did it work?** After a run, press `F6` (worked) or `F7` (failed) in the game, or use the buttons under Play. A high tone confirms "worked", a low one "failed". The score shows on the slot, e.g. `9/10`. It belongs to that exact version of the macro: change the timing and a new count starts.
+- **Was it on time?** The same strip says whether every input went out on time or how late the worst one was, so you can tell a slow PC from a bad macro.
+- **Worth checking:** a `!` on a slot means something in it may go wrong, such as a key that is never released or one that is also your own hotkey. Point at the slot to read it. It never stops you from playing.
+- **Slot files changed outside the app** are picked up within a second. If you have unsaved changes, they are kept and the slot is marked "file changed".
+- **Events:** the timeline shows what the macro holds and when; click a bar to edit it. **Edit** lists every event. Change **Gap** to move a row and everything after it, or **Time** to move only that row. **+** on a row duplicates it, **×** deletes it, and `Ctrl+Z` / `Ctrl+Y` undo and redo. **Save changes** sorts by time and writes back to the loaded slot. It refuses if a different macro was loaded or recorded in the meantime, and drops rows with an unknown key or button. **Discard** reverts your edits.
 - **Unsaved work is protected.** Recording, loading or closing the app over an unsaved macro asks first. The in-game Record and Load hotkeys can't show a dialog, so the first press only beeps; press the same hotkey again within 4 seconds to discard the macro.
 - **One at a time:** the bot and macros never run together. Starting one asks to stop the other.
 
@@ -102,6 +106,8 @@ Shows timestamped output from the bot, Album mode, macros and the Arduino. You c
 | Macro stop playback | `Mouse 5` |
 | Macro save to slot | `U` |
 | Macro load slot | `F11` |
+| Last macro run worked | `F6` |
+| Last macro run failed | `F7` |
 
 - **Where they work:** bot hotkeys work while Genshin **or** the bot window is focused. Macro hotkeys, including active macros, only work inside Genshin.
 - **Held keys:** hotkeys work while you're holding other keys, such as walking with W or while the bot holds a lane key. Each press triggers **one** action, and holding the key doesn't repeat it.
@@ -150,7 +156,7 @@ python pc_client\ui.py
 
 **Calibration check:** `python pc_client\calibrate.py` finds the game window, grabs one frame and draws the hit line with green sample dots. The dots should sit on the hit line of an empty lane. Press any key to close it. Thresholds, `SERIAL_PORT` and the default hotkeys live in `pc_client/config.py`.
 
-**Tests:** the Node.js test checks the UI's hotkey-capture logic, and the Python suite also runs it automatically when `node` is on PATH. Use `-p "test_ux_*.py"` to run only the UI, bot, macro and backend tests.
+**Tests:** the Node.js test checks the UI's hotkey-capture and macro-editor logic, and the Python suite also runs it automatically when `node` is on PATH. Use `-p "test_ux_*.py"` to run only the UI, bot, macro and backend tests.
 
 ```powershell
 venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
@@ -177,6 +183,7 @@ pc_client/
   screen_watcher.py, game_window.py     screen capture, button matching, game-window detection
   controller.py, software_input.py      Arduino and Software input methods
   macro_engine.py                       macro format, playback and slot files
+  macro_runs.py, macro_checks.py        worked / failed counts, warnings about a macro
   config.py                             tunable settings
   main.py, macro_tool.py, calibrate.py  CLI bot, CLI macro recorder, calibration overlay
   assets/                               icon + 1080p button templates for Album mode

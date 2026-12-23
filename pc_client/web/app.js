@@ -1795,7 +1795,8 @@ function renderMacroSlots(s) {
     const loaded = parseInt(s.macro_loaded, 10) || 0;
     const macroState = s.macro_state || 'idle';
     const active = activeMacrosOf(s);
-    const sig = JSON.stringify({ slots, names, loaded, macroState, active });
+    const info = s.macro_slot_info || {};
+    const sig = JSON.stringify({ slots, names, loaded, macroState, active, info });
     if (sig === STATE.slotsRenderSig) return;
     STATE.slotsRenderSig = sig;
     // Slots can't load / save / rename / clear while recording or
@@ -1826,13 +1827,37 @@ function renderMacroSlots(s) {
             acts.dataset.occ = occKey;
             acts.innerHTML = isOcc ? _SLOT_ACTS_FILLED : _SLOT_ACTS_EMPTY;
         }
+        // Worked / counted runs, and a mark when there is something to check.
+        const d = (isOcc && (info[n] || info[String(n)])) || {};
+        const counted = (d.good || 0) + (d.bad || 0);
+        const checks = Array.isArray(d.checks) ? d.checks : [];
+        const sc = tile.querySelector('.sc');
+        if (sc) {
+            sc.innerHTML = (counted
+                ? `<span class="${scoreClass(d.good, d.bad)}">${d.good}/${counted}</span>` : '')
+                + (checks.length ? '<i class="wn">!</i>' : '');
+        }
+        const facts = [];
+        if (d.events) facts.push(`${plural(d.events, 'event')}, ${(d.duration || 0).toFixed(1)} s`);
+        if (counted) facts.push(`worked ${d.good} of ${counted}`);
+        const factText = facts.length ? ` · ${facts.join(' · ')}` : '';
+        const checkText = checks.map((c) => `\n• ${c}`).join('');
         // The 12 px name is ellipsized; the tooltip carries the full one.
         const busyNote = busy ? ` (stop ${macroState} to use the slots)` : '';
         const extra = letters.length ? ` · active macro ${letters.join(', ')}` : '';
         setTitle(tile, isOcc
-            ? `Slot ${n}: ${name || '(unnamed)'}${n === loaded ? ' · loaded' : ''}${extra}${busyNote}`
+            ? `Slot ${n}: ${name || '(unnamed)'}${n === loaded ? ' · loaded' : ''}${factText}${extra}${busyNote}${checkText}`
             : `Slot ${n}: empty${busyNote}`);
     });
+}
+
+// Colour of a score: good from 90 %, poor below 60 %.
+function scoreClass(good, bad) {
+    const total = (good || 0) + (bad || 0);
+    if (!total) return '';
+    const rate = (good || 0) / total;
+    if (rate >= 0.9) return 'hi';
+    return rate < 0.6 ? 'lo' : 'mid';
 }
 
 async function slotAction(act, n) {
@@ -2082,6 +2107,9 @@ async function openSaveDialog(preSlot) {
                 text = `Slot ${n} is empty.`;
             } else {
                 text = `Slot ${n} · "${nm || 'unnamed'}" will be overwritten.`;
+                if (n === loaded && s.macro_disk_newer) {
+                    text += ' Its file was changed outside the app since you loaded it; that newer version will be lost.';
+                }
                 if (users.length) {
                     text += ` Active macro ${users.join(', ')} plays this slot and will play the new macro.`;
                 }
@@ -2281,7 +2309,8 @@ function renderMacroState(s) {
     } else if (loaded > 0) {
         const name = names[loaded] || names[String(loaded)] || '';
         text = name ? `Slot ${loaded} · ${name}` : `Slot ${loaded}`;
-        tag = isDirty ? 'unsaved' : '';
+        tag = '';
+        if (isDirty) tag = s.macro_disk_newer ? 'file changed' : 'unsaved';
         showSlotPill = true;
     } else if (isDirty && bufferEvents > 0 && !recording) {
         text = 'Not saved yet';
@@ -2289,7 +2318,9 @@ function renderMacroState(s) {
         showSlotPill = true;
     }
     setText(slotText, text);
-    setTitle(slotPill, text);
+    setTitle(slotPill, (tag && s.macro_disk_newer)
+        ? `${text}\nSlot ${loaded}’s file was changed outside the app. Load the slot to get that version (your unsaved changes will be lost).`
+        : text);
     setText(slotTag, tag);
     setHidden(slotTag, !tag);
     setClass(slotPill, 'unsaved', unsavedPill);
@@ -2325,7 +2356,221 @@ function renderMacroState(s) {
     if (busy && captureArmed()) cancelCapture();
 
     renderMacroNotice(s);
+    renderLastRun(s);
+    renderMacroChecks(s);
     renderEventsCardState();
+    refreshTimeline();
+}
+
+// --- last run: did it work, and was it on time? ----------------------------
+
+const LATE_WARN_MS = 4;     // MacroEngine's LATE_MS
+
+function runTimingText(run) {
+    if (run.active) return { text: 'playing now', cls: '' };
+    const worst = typeof run.worst_ms === 'number' ? run.worst_ms : null;
+    if (run.late > 0) {
+        return {
+            text: `${plural(run.late, 'input')} late, up to ${(worst || 0).toFixed(1)} ms`,
+            cls: 'late',
+        };
+    }
+    if (!run.completed) return { text: 'stopped early', cls: '' };
+    if (worst === null) return { text: '', cls: '' };
+    return { text: 'inputs on time', cls: 'ok' };
+}
+
+function renderLastRun(s) {
+    const box = $('#last-run');
+    const run = (s && s.macro_last_run) || null;
+    setHidden(box, !run);
+    if (!box || !run) return;
+    const slot = parseInt(run.slot, 10) || 0;
+    const what = (slot ? `Slot ${slot}` : 'Unsaved macro')
+        + (run.name ? ` · ${run.name}` : '') + (run.edited && slot ? ' (edited)' : '');
+    setText($('#lr-lead'), run.active ? 'This run' : 'Last run');
+    setText($('#lr-name'), what);
+    setTitle($('#lr-name'), what);
+    const timing = runTimingText(run);
+    const tEl = $('#lr-timing');
+    setText(tEl, timing.text);
+    setHidden(tEl, !timing.text);
+    setClass(tEl, 'late', timing.cls === 'late');
+    setClass(tEl, 'ok', timing.cls === 'ok');
+    let tip = '';
+    if (timing.cls === 'late') {
+        tip = `The app sent an input ${LATE_WARN_MS} ms or more after its time. If this run failed, that may be why. The Logs tab says which one.`;
+    } else if (timing.cls === 'ok') {
+        tip = 'Every input went out on time. If this run failed, the cause is in the macro or the game, not the app.';
+    }
+    setTitle(tEl, tip);
+    const good = parseInt(run.good, 10) || 0;
+    const bad = parseInt(run.bad, 10) || 0;
+    const score = $('#lr-score');
+    setText(score, good + bad ? `${good} of ${good + bad} worked` : 'Did it work?');
+    ['hi', 'mid', 'lo'].forEach((c) => setClass(score, c, scoreClass(good, bad) === c));
+    const keys = s.keybinds || {};
+    [['#lr-good', 'good', 'macro_good', 'worked'], ['#lr-bad', 'bad', 'macro_bad', 'failed']]
+        .forEach(([sel, mark, action, word]) => {
+            const btn = $(sel);
+            if (!btn) return;
+            const on = run.mark === mark;
+            setClass(btn, 'on', on);
+            btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+            setTitle(btn, (on ? `Counted as ${word}. Click to take it back.` : `Count this run as ${word}.`)
+                + (keys[action] ? ` In the game: ${displayBinding(keys[action])}.` : ''));
+        });
+    setHidden($('#lr-reset'), !(good + bad));
+}
+
+['good', 'bad'].forEach((mark) => {
+    const btn = $(`#lr-${mark}`);
+    if (btn) btn.addEventListener('click', () => callApi('macro_mark_run', mark));
+});
+
+if ($('#lr-reset')) {
+    $('#lr-reset').addEventListener('click', async () => {
+        const run = (STATE.lastStatus || {}).macro_last_run || {};
+        const total = (run.good || 0) + (run.bad || 0);
+        const ok = await dlgConfirm('Reset this count?',
+            `${run.good || 0} of ${plural(total, 'counted run')} worked. This starts the count for this version of the macro over.`,
+            { ok: 'Reset count', danger: true, focusCancel: true });
+        if (ok) callApi('macro_reset_tally');
+    });
+}
+
+function renderMacroChecks(s) {
+    const list = Array.isArray(s.macro_checks) ? s.macro_checks : [];
+    const box = $('#macro-checks');
+    const ul = $('#macro-checks-list');
+    const show = list.length > 0 && (s.macro_events || 0) > 0;
+    setHidden(box, !show);
+    if (!show || !ul) return;
+    const sig = list.join('\n');
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    ul.innerHTML = list.map((c) => `<li>${escapeAttr(c)}</li>`).join('');
+}
+
+// --- timeline ----------------------------------------------------------------
+
+// What the working macro holds and when: one lane per input, one bar per
+// press. Follows the editor while it is open (unsaved edits included) and
+// the buffer revision otherwise.
+const TL = { rev: null, events: [], fetching: false, sig: '' };
+
+const _MOUSE_LANES = {
+    left: 'Left Click', right: 'Right Click', middle: 'Middle Click',
+    x: 'Mouse 4', x2: 'Mouse 5',
+};
+
+function inputLabel(ev) {
+    const key = String(ev.key || '').toLowerCase();
+    if ((ev.device || 'keyboard') === 'mouse') return _MOUSE_LANES[key] || `Mouse ${key}`;
+    return prettyKeyPart(key) || '?';
+}
+
+function evTime(ev) {
+    return parseFloat(ev && ev.time) || 0;
+}
+
+function timelineLanes(events) {
+    const lanes = new Map();
+    let end = 0;
+    events.forEach((ev, row) => {
+        const t = evTime(ev);
+        end = Math.max(end, t);
+        const id = `${ev.device || 'keyboard'}|${String(ev.key || '').toLowerCase()}`;
+        const isUp = ev.event_type === 'up';
+        let lane = lanes.get(id);
+        if (!lane) {
+            if (isUp) return;           // a release with no press draws nothing
+            lane = { label: inputLabel(ev), bars: [], open: null };
+            lanes.set(id, lane);
+        }
+        if (!isUp && !lane.open) {
+            lane.open = { from: t, to: null, row };
+            lane.bars.push(lane.open);
+        } else if (isUp && lane.open) {
+            lane.open.to = t;
+            lane.open = null;
+        }
+    });
+    lanes.forEach((lane) => lane.bars.forEach((b) => {
+        if (b.to === null) b.to = end;
+    }));
+    return { lanes: Array.from(lanes.values()), end };
+}
+
+function drawTimeline(events) {
+    const el = $('#timeline');
+    if (!el) return;
+    const recording = (STATE.lastStatus || {}).macro_state === 'recording';
+    const { lanes, end } = timelineLanes(events);
+    const show = !recording && lanes.length > 0 && end > 0;
+    setHidden(el, !show);
+    if (!show) return;
+    const sig = JSON.stringify([end, lanes.map((l) => [l.label, l.bars.map((b) => [b.from, b.to, b.row])])]);
+    if (sig === TL.sig) return;
+    TL.sig = sig;
+    const pct = (t) => ((t / end) * 100).toFixed(3);
+    const bar = (lane, b) => {
+        const held = Math.round((b.to - b.from) * 1000);
+        const tip = `${lane.label}: at ${b.from.toFixed(3)} s, held ${held} ms`;
+        return `<i data-row="${b.row}" style="left:${pct(b.from)}%;width:${pct(b.to - b.from)}%" title="${escapeAttr(tip)}"></i>`;
+    };
+    // A round step that gives at most eight labels.
+    const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 60, 120, 300, 600]
+        .find((x) => end / x <= 8) || end;
+    let axis = '';
+    for (let i = 0; i * step <= end + 1e-9; i += 1) {
+        const t = i * step;
+        axis += `<span style="left:${pct(t)}%">${step < 1 ? t.toFixed(1) : Math.round(t)} s</span>`;
+    }
+    el.innerHTML = lanes.map((lane) => {
+        const name = escapeAttr(lane.label);
+        return `<div class="tl-row"><b title="${name}">${name}</b>`
+            + `<div class="tl-track">${lane.bars.map((b) => bar(lane, b)).join('')}</div></div>`;
+    }).join('')
+        + `<div class="tl-row tl-axis" aria-hidden="true"><b></b><div class="tl-track">${axis}</div></div>`;
+}
+
+function refreshTimeline() {
+    if (evtState.visible && evtState.rev >= 0) {
+        drawTimeline(evtState.working);
+        return;
+    }
+    const s = STATE.lastStatus || {};
+    if (!s.macro_events || s.macro_state === 'recording') {
+        TL.rev = null;
+        TL.events = [];
+        drawTimeline([]);
+        return;
+    }
+    if (typeof s.macro_rev !== 'number' || TL.fetching) return;
+    if (s.macro_rev === TL.rev) {
+        drawTimeline(TL.events);
+        return;
+    }
+    TL.fetching = true;
+    callApi('macro_get_events').then((res) => {
+        const p = normalizeEventsPayload(res);
+        if (!p) return;
+        TL.rev = p.rev;
+        TL.events = p.events;
+    }).catch(() => {}).finally(() => {
+        TL.fetching = false;
+        if (TL.rev === null) return;
+        drawTimeline(evtState.visible && evtState.rev >= 0 ? evtState.working : TL.events);
+        renderEvtCount();
+    });
+}
+
+if ($('#timeline')) {
+    $('#timeline').addEventListener('click', (ev) => {
+        const bar = ev.target && ev.target.closest ? ev.target.closest('[data-row]') : null;
+        if (bar) revealEventRow(parseInt(bar.dataset.row, 10));
+    });
 }
 
 // Fallback wording for a Python side without `macro_pending_hint`.
@@ -2374,6 +2619,10 @@ const evtState = {
     fetchGen: 0,         // bumped per fetch / hide — stale responses dropped
     fetching: false,     // one fetch in flight at a time
     refetch: false,      // another fetch was requested meanwhile
+    undo: [],            // earlier versions of `working`, newest last
+    redo: [],
+    base: '',            // `working` as fetched, to tell when undo is back there
+    revealRow: null,     // row to scroll to once the list is loaded
     saving: false,       // Save / Clear-instead in flight
     locked: false,       // row inputs disabled (mirrors `saving`)
 };
@@ -2423,6 +2672,104 @@ function escapeAttr(s) {
     })[c]);
 }
 
+// --- editor history + gaps ---
+
+const UNDO_MAX = 200;
+
+function cloneEvents(list) {
+    return list.map((ev) => ({ ...ev }));
+}
+
+function eventsSig(list) {
+    return JSON.stringify(list.map((ev) => [evTime(ev), ev.device, ev.key, ev.event_type]));
+}
+
+// Call right BEFORE changing `working`.
+function pushUndo() {
+    evtState.undo.push(cloneEvents(evtState.working));
+    if (evtState.undo.length > UNDO_MAX) evtState.undo.shift();
+    evtState.redo = [];
+}
+
+function noteEdit() {
+    evtState.jsDirty = true;
+    evtState.editRev += 1;
+    updateEvtButtons();
+    refreshTimeline();
+}
+
+function stepHistory(from, to) {
+    if (!evtState.visible || evtState.locked || !from.length) return;
+    to.push(cloneEvents(evtState.working));
+    evtState.working = from.pop();
+    evtState.jsDirty = eventsSig(evtState.working) !== evtState.base;
+    evtState.editRev += 1;
+    const wrap = $('#evt-list-wrapper');
+    const top = wrap ? wrap.scrollTop : 0;
+    renderEventsTable();
+    if (wrap) wrap.scrollTop = top;
+    updateEvtButtons();
+    refreshTimeline();
+}
+
+function undoEdit() { stepHistory(evtState.undo, evtState.redo); }
+function redoEdit() { stepHistory(evtState.redo, evtState.undo); }
+
+// Wait between row i and the one above it, in ms.
+function gapMs(i) {
+    const prev = i > 0 ? evTime(evtState.working[i - 1]) : 0;
+    return Math.round((evTime(evtState.working[i]) - prev) * 1000);
+}
+
+// Rewrite the time and gap cells without rebuilding the rows (keeps focus).
+function refreshTimeCells(except) {
+    const rows = $('#evt-tbody').children;
+    for (let i = 0; i < rows.length; i += 1) {
+        const t = rows[i].querySelector('[data-field="time"]');
+        const g = rows[i].querySelector('[data-gap]');
+        const ms = gapMs(i);
+        if (t && t !== except) t.value = evTime(evtState.working[i]).toFixed(3);
+        if (g) {
+            g.value = String(ms);
+            setClass(g, 'neg', ms < 0);
+        }
+    }
+}
+
+// Move row `i` and everything after it so it comes `ms` after row i - 1.
+function setGap(i, ms) {
+    const delta = (ms - gapMs(i)) / 1000;
+    if (!delta) return;
+    pushUndo();
+    for (let j = i; j < evtState.working.length; j += 1) {
+        const ev = evtState.working[j];
+        ev.time = Math.max(0, +(evTime(ev) + delta).toFixed(6));
+    }
+    evtState.working[i].__edited = true;
+    const tr = $('#evt-tbody').children[i];
+    if (tr) tr.classList.add('edited');
+    refreshTimeCells(null);
+    noteEdit();
+}
+
+// Open the editor if needed and bring a row into view.
+function revealEventRow(i) {
+    if (Number.isNaN(i)) return;
+    if (!evtState.visible) {
+        evtState.revealRow = i;
+        $('#evt-toggle').click();
+        return;
+    }
+    const tr = $('#evt-tbody').children[i];
+    if (!tr) return;
+    tr.scrollIntoView({ block: 'center' });
+    tr.classList.remove('flash');
+    void tr.offsetWidth;            // restart the animation
+    tr.classList.add('flash');
+    const gap = tr.querySelector('[data-gap]');
+    if (gap) gap.focus({ preventScroll: true });
+}
+
 function renderEventsTable() {
     const tbody = $('#evt-tbody');
     tbody.innerHTML = '';
@@ -2435,8 +2782,9 @@ function renderEventsTable() {
         tr.innerHTML = `
             <td class="i">${i + 1}</td>
             <td><input type="number" step="0.001" min="0" value="${t}" data-field="time" aria-label="Time"></td>
+            <td><input type="number" step="1" min="0" value="${gapMs(i)}" data-gap="1" aria-label="Gap in milliseconds"${gapMs(i) < 0 ? ' class="neg"' : ''}></td>
             <td><span class="sel"><select data-field="device" aria-label="Device">
-                    <option value="keyboard"${dev === 'keyboard' ? ' selected' : ''}>keyboard</option>
+                    <option value="keyboard"${dev === 'keyboard' ? ' selected' : ''}>key</option>
                     <option value="mouse"${dev === 'mouse' ? ' selected' : ''}>mouse</option>
                 </select></span></td>
             <td><input type="text" value="${escapeAttr(ev.key || '')}" data-field="key" spellcheck="false" aria-label="Key"></td>
@@ -2445,27 +2793,49 @@ function renderEventsTable() {
                     <option value="up"${evt === 'up' ? ' selected' : ''}>up</option>
                     <option value="double"${evt === 'double' ? ' selected' : ''}>double</option>
                 </select></span></td>
-            <td><button type="button" class="del" title="Delete row">&times;</button></td>
+            <td class="acts2"><button type="button" class="dup" title="Duplicate row">+</button><button type="button" class="del" title="Delete row">&times;</button></td>
         `;
         tr.querySelectorAll('[data-field]').forEach((el) => {
+            // One undo step per visit to a field, not per keystroke.
+            let recorded = false;
+            el.addEventListener('blur', () => { recorded = false; });
             el.addEventListener('input', () => {
+                if (!recorded) {
+                    pushUndo();
+                    recorded = true;
+                }
                 const field = el.dataset.field;
                 let val = el.value;
                 if (field === 'time') val = parseFloat(val) || 0;
                 evtState.working[i][field] = val;
                 evtState.working[i].__edited = true;
                 tr.classList.add('edited');
-                evtState.jsDirty = true;
-                evtState.editRev += 1;
-                updateEvtButtons();
+                if (field === 'time') refreshTimeCells(el);
+                noteEdit();
             });
         });
-        tr.querySelector('.del').addEventListener('click', () => {
-            evtState.working.splice(i, 1);
-            evtState.jsDirty = true;
-            evtState.editRev += 1;
+        // Applied when the value is final (Enter, Tab, click away, arrow
+        // step), so a half-typed number doesn't throw the rest around.
+        const gapEl = tr.querySelector('[data-gap]');
+        gapEl.addEventListener('change', () => {
+            const ms = Math.round(parseFloat(gapEl.value));
+            if (Number.isNaN(ms) || ms < 0) {
+                gapEl.value = String(gapMs(i));
+                return;
+            }
+            setGap(i, ms);
+        });
+        tr.querySelector('.dup').addEventListener('click', () => {
+            pushUndo();
+            evtState.working.splice(i + 1, 0, { ...evtState.working[i], __edited: true });
             renderEventsTable();
-            updateEvtButtons();
+            noteEdit();
+        });
+        tr.querySelector('.del').addEventListener('click', () => {
+            pushUndo();
+            evtState.working.splice(i, 1);
+            renderEventsTable();
+            noteEdit();
         });
         tbody.appendChild(tr);
     });
@@ -2480,7 +2850,12 @@ function renderEventsTable() {
 function renderEvtCount() {
     const s = STATE.lastStatus || {};
     const n = evtState.visible ? evtState.working.length : (s.macro_events || 0);
-    setText($('#evt-count'), `${n} in the working macro`);
+    let list = [];
+    if (evtState.visible) list = evtState.working;
+    else if (TL.rev !== null && TL.rev === s.macro_rev) list = TL.events;
+    const end = list.reduce((m, ev) => Math.max(m, evTime(ev)), 0);
+    setText($('#evt-count'), n
+        ? `${plural(n, 'event')}${end ? ` in ${end.toFixed(2)} s` : ''}` : 'nothing loaded');
 }
 
 // Alt+F4 / taskbar Close are answered by Python's native close guard,
@@ -2522,6 +2897,9 @@ function updateEvtButtons() {
     setTitle(saveBtn, (visible && busy)
         ? `Stop ${s.macro_state} before saving edits.` : '');
     setDisabled($('#evt-discard'), !visible || !evtState.jsDirty || evtState.saving);
+    setHidden($('#evt-history'), !visible);
+    setDisabled($('#evt-undo'), !evtState.undo.length || evtState.saving);
+    setDisabled($('#evt-redo'), !evtState.redo.length || evtState.saving);
     const tag = $('#evt-dirty-tag');
     let text = '';
     let stale = false;
@@ -2587,8 +2965,17 @@ function fetchAndShowEvents() {
         evtState.rev = p.rev;
         evtState.slot = p.loaded;
         evtState.jsDirty = false;
+        evtState.undo = [];
+        evtState.redo = [];
+        evtState.base = eventsSig(p.events);
         renderEventsTable();
         updateEvtButtons();
+        refreshTimeline();
+        if (evtState.revealRow !== null) {
+            const row = evtState.revealRow;
+            evtState.revealRow = null;
+            revealEventRow(row);
+        }
     }).catch((e) => {
         console.error('[evt] fetch failed', e);
     }).finally(() => {
@@ -2614,12 +3001,16 @@ $('#evt-toggle').addEventListener('click', async () => {
         evtState.working = [];
         evtState.rev = -1;
         evtState.slot = 0;
+        evtState.undo = [];
+        evtState.redo = [];
+        evtState.revealRow = null;
         evtState.fetchGen += 1;     // drop any response still in flight
-        $('#evt-toggle').textContent = 'Show';
+        $('#evt-toggle').textContent = 'Edit';
         renderEventsCardState();
+        refreshTimeline();
     } else {
         evtState.visible = true;
-        $('#evt-toggle').textContent = 'Hide';
+        $('#evt-toggle').textContent = 'Close';
         renderEventsCardState();
         fetchAndShowEvents();
     }
@@ -2629,6 +3020,7 @@ $('#evt-add').addEventListener('click', () => {
     const lastT = evtState.working.length
         ? (parseFloat(evtState.working[evtState.working.length - 1].time) || 0)
         : 0;
+    pushUndo();
     evtState.working.push({
         time: +(lastT + 0.05).toFixed(3),
         device: 'keyboard',
@@ -2636,12 +3028,21 @@ $('#evt-add').addEventListener('click', () => {
         event_type: 'down',
         __edited: true,
     });
-    evtState.jsDirty = true;
-    evtState.editRev += 1;
     renderEventsTable();
-    updateEvtButtons();
+    noteEdit();
     const wrap = $('#evt-list-wrapper');
     if (wrap) wrap.scrollTop = wrap.scrollHeight;
+});
+
+$('#evt-undo').addEventListener('click', undoEdit);
+$('#evt-redo').addEventListener('click', redoEdit);
+$('#events-card').addEventListener('keydown', (ev) => {
+    if (!evtState.visible || !(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+    const key = String(ev.key || '').toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    ev.preventDefault();            // the field's own undo would fight ours
+    if (key === 'y' || ev.shiftKey) redoEdit();
+    else undoEdit();
 });
 
 $('#evt-discard').addEventListener('click', async () => {
@@ -3139,7 +3540,9 @@ window.updateStatus = function updateStatus(data) {
         || 'macro_dirty' in data || 'macro_playing_slot' in data
         || 'macro_playing_source' in data || 'macro_error' in data
         || 'macro_playing_events' in data || 'macro_playing_name' in data
-        || 'macro_play_gen' in data) {
+        || 'macro_play_gen' in data || 'macro_last_run' in data
+        || 'macro_checks' in data || 'macro_disk_newer' in data
+        || 'macro_rev' in data || 'keybinds' in data) {
         renderMacroState(s);
     }
     if ('macro_events' in data || 'macro_rev' in data
@@ -3152,7 +3555,7 @@ window.updateStatus = function updateStatus(data) {
     }
     if ('macro_slots' in data || 'macro_slot_names' in data
         || 'macro_loaded' in data || 'macro_state' in data
-        || 'macro_active_macros' in data) {
+        || 'macro_active_macros' in data || 'macro_slot_info' in data) {
         // Slot names + loaded indicator may arrive in a later snapshot
         // than the slot list itself, so always render from the merged
         // snapshot rather than just `data`.
@@ -3270,6 +3673,10 @@ function init() {
             macro_events: macroSnap.macro_events || 0,
             macro_slots: macroSnap.macro_slots || [],
             macro_slot_names: macroSnap.macro_slot_names || {},
+            macro_slot_info: macroSnap.macro_slot_info || {},
+            macro_last_run: macroSnap.macro_last_run || null,
+            macro_checks: macroSnap.macro_checks || [],
+            macro_disk_newer: !!macroSnap.macro_disk_newer,
             macro_loaded: macroSnap.macro_loaded || 0,
             macro_dirty: !!macroSnap.macro_dirty,
             macro_pending: macroSnap.macro_pending || '',

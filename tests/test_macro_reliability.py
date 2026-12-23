@@ -382,7 +382,9 @@ class ChecksTests(_TempSlots):
         bad = self.handsfree(1.909)
         found = macro_checks.check_events(bad, 'Mav OL 3x2CDC')
         self.assertEqual(1, len(found))
-        self.assertIn("can't cancel", found[0])
+        self.assertIn("while she can't cancel", found[0])
+        self.assertIn('right next to', macro_checks.check_events(
+            self.handsfree(1.856), 'Mav OL')[0])
         self.assertEqual([], macro_checks.check_events(bad, 'Skirk combo'))
         self.assertEqual([], macro_checks.check_events(
             self.handsfree(2.25), 'Mav OL 3x2CDC'))
