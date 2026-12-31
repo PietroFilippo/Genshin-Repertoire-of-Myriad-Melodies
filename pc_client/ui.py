@@ -1008,7 +1008,7 @@ class BridgeApi:
             'debug': False,
             # Why the last bot run ended badly (cleared on every Start).
             'last_error': '',
-            # Direction A data contract (ui-data-contract.md):
+            # Fields the page reads (it tolerates any being absent):
             # lanes — a s d j k l pressed by the detector (drain-polled).
             'lanes': [False] * _LANE_COUNT,
             # album_progress — None or {index, total, difficulty,
@@ -3368,8 +3368,8 @@ def main():
     # input backend is built lazily on first use, so without this the very
     # first hotkey press of a session carries the whole cost — visible in
     # the log as "[input] software backend ready" landing between the
-    # press and the play. See mavuika-macros.md 4.28. Started after
-    # attach_window so its log line reaches the Logs tab.
+    # press and the play. Started after attach_window so its log line
+    # reaches the Logs tab.
     threading.Thread(target=_warm_input_stack, daemon=True,
                      name='input-warmup').start()
     # Hook `closing` (fires before WebView2/Edge starts its own shutdown)

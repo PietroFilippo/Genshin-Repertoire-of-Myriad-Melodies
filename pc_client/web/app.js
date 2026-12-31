@@ -2,8 +2,8 @@
 // `pywebview.api`. Two globals (updateStatus, appendLog) are called from
 // Python via window.evaluate_js on the 50ms drain tick.
 //
-// Layout is Direction A ("Score sheet") from genshin-ui-mocks/design-notes.md;
-// the Python <-> UI field names follow genshin-ui-mocks/ui-data-contract.md.
+// Layout is Direction A ("Score sheet"). The Python <-> UI field names are
+// the keys of BridgeApi's `_status` dict in pc_client/ui.py.
 // Every new status field degrades gracefully when absent (older Python).
 'use strict';
 

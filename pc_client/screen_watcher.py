@@ -13,7 +13,7 @@ The watcher does NOT own:
 - Enhance Pointer Precision toggling. EPP must be disabled when clicks
   go through the Arduino backend's iterative `move_to` (otherwise it
   overshoots). The album runner owns that toggle for its run; future
-  callers must do the same (see CLAUDE.md → Input backend contract).
+  callers must do the same.
 - Application-specific diagnostics. The album runner keeps its own
   `_diagnose_album_page` because it needs the raw `max_val` even
   below threshold, which `match()` filters out by design.

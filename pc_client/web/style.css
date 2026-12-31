@@ -1,6 +1,5 @@
 /* Direction A — "Score sheet". Ink-navy base, parchment text, one warm gold
-   accent. Tokens, type and spacing follow genshin-ui-mocks/design-notes.md
-   §2; keep them in sync if you retune anything here. System fonts only. */
+   accent. System fonts only. */
 
 :root {
     color-scheme: dark;               /* native widgets + <option> list follow the theme */

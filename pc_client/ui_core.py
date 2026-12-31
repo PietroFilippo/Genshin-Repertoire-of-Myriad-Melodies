@@ -1107,8 +1107,8 @@ class KeybindManager:
 
     # NO all-events mouse hook here, and no dead-hook watchdog.
     #
-    # Both were built on a theory the harness disproved. tools/hook_diag.py,
-    # 10 minutes, 207,613 events: the hook "died" 15 times and RECOVERED ON
+    # Both were built on a theory that measurement disproved. Over
+    # 10 minutes and 207,613 events the hook "died" 15 times and RECOVERED ON
     # ITS OWN every time, with a max callback of 1.4 ms. A hook Windows
     # unhooks for overrunning LowLevelHooksTimeout never comes back -- so
     # that was never the mechanism. What actually happens is transient

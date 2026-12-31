@@ -105,7 +105,7 @@ class SoftwareInputController:
         the first keyboard event is the first DASH, and a dash 114 ms
         off its mark misses the spin hit it was supposed to cancel on —
         which reads in-game as "she dashes and just stays idle", on the
-        first run after launch only. See mavuika-macros.md 4.28.
+        first run after launch only.
 
         `key_to_scan_codes` triggers the same table build and sends
         nothing, so this is free to call at construction.

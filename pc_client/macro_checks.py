@@ -7,8 +7,7 @@ app shows them and never refuses to play because of one.
 The Mavuika part models her bike's free spin. While she spins, a dash
 that starts inside a 9-frame window once per 45-frame turn can't be
 cancelled and plays as a plain bike dash. The window was fitted to
-in-game reports (see `tools/mavuika_spin_clock.py --fit`, which imports
-the constants below); the rule itself is gcsim's `cdcLockout`.
+in-game reports; the rule itself is gcsim's `cdcLockout`.
 """
 import math
 import re

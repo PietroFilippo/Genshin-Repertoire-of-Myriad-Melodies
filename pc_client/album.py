@@ -632,7 +632,7 @@ class AlbumRunner:
                           "coords).",
                           None if self._last_error else MSG_SONG_FAILED)
 
-    # --- album_progress (UI progress bar; see ui-data-contract.md) ----------
+    # --- album_progress (UI progress bar) -----------------------------------
     #
     # status_cb({'album_progress': {index, total, difficulty,
     # difficulties, results}}): `index` is the 1-based position being

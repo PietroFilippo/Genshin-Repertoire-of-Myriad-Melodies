@@ -790,7 +790,7 @@ class BridgeBackendTests(unittest.TestCase):
                 t.join(1.0)
 
 
-# --- Direction A data contract (genshin-ui-mocks/ui-data-contract.md) -------
+# --- Python -> page status fields -------------------------------------------
 
 _STAMP_RE = r'^\d\d:\d\d:\d\d '
 
