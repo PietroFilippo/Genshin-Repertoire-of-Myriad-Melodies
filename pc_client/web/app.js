@@ -537,6 +537,7 @@ function setModeUi(mode) {
         b.setAttribute('aria-checked', on ? 'true' : 'false');
     });
     setText($('#mode-hint'), _MODE_HINT[MAIN.mode]);
+    setHidden($('#mode-needs-english'), !modeIsAlbum());
     applyAlbumDisabledState();
     renderStageText();
 }

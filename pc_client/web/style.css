@@ -534,6 +534,17 @@ button:disabled { cursor: not-allowed; }
     min-width: 0;
 }
 
+/* The second line stays visible for good (the first-run tip can be closed):
+   nothing in the app detects a wrong theme, it just misreads notes. */
+.mode-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.35;
+}
+
+#mode-needs b { color: var(--ink); font-weight: 600; }
+
 .mode-row .sub {
     min-width: 0;
     overflow: hidden;

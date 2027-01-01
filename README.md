@@ -60,7 +60,7 @@ Launch the app, press **Start** (or `F8`) and switch to Genshin. The strip at th
 - **Status**: Start/Stop and Pause/Resume, plus the current song, detector FPS and elapsed time. A lane strip lights up A S D J K L while the bot holds them, and in Album mode a progress bar shows each song as played, skipped (Canorus), failed or up next.
 - **Debug overlay** switch and the bot **Hotkeys**.
 
-Mode, songs, difficulties and the Canorus choice are remembered between launches. On first launch a one-time tip reminds you about the Hu Tao theme and English text; close it with ×.
+Mode, songs, difficulties and the Canorus choice are remembered between launches. The line beside the mode switch always shows what the mode needs: the Hu Tao theme, plus English game text for Album. A tip also says so before your first run, until you close it with ×.
 
 ### Album mode
 
@@ -76,7 +76,7 @@ Open a **country album page** (Mondstadt, Liyue, Inazuma, Fontaine, ...) so the 
 
 ### Macros tab
 
-Use it for repetitive in-game routines the bot doesn't cover, such as dialogue mashing or turn-ins.
+Use it for character combos, or for repetitive in-game routines the bot doesn't cover, such as dialogue mashing or turn-ins. Combos need the Arduino input method, because Genshin blocks synthetic attacks and camera movement.
 
 - **Record** captures key presses and mouse-button clicks while Genshin is focused. It doesn't record cursor movement or the scroll wheel. Alt-tabbing pauses capture, though keys you were holding still record their release. The event count updates live while you record. Press Record (or its hotkey) again to stop.
 - **Play** switches to Genshin first, then replays the events with their original timing. If the game isn't running or can't be focused, it refuses and shows a message. **Stop** ends playback.
