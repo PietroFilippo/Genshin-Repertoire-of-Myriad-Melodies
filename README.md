@@ -76,7 +76,7 @@ Open a **country album page** (Mondstadt, Liyue, Inazuma, Fontaine, ...) so the 
 
 ### Macros tab
 
-Use it for repetitive in-game routines the bot doesn't cover, such as dialogue mashing, turn-ins or fishing casts.
+Use it for repetitive in-game routines the bot doesn't cover, such as dialogue mashing or turn-ins.
 
 - **Record** captures key presses and mouse-button clicks while Genshin is focused. It doesn't record cursor movement or the scroll wheel. Alt-tabbing pauses capture, though keys you were holding still record their release. The event count updates live while you record. Press Record (or its hotkey) again to stop.
 - **Play** switches to Genshin first, then replays the events with their original timing. If the game isn't running or can't be focused, it refuses and shows a message. **Stop** ends playback.
