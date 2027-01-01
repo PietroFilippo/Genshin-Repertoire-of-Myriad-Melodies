@@ -21,6 +21,7 @@ real settings file is touched.
 Run:  python -m unittest discover -s tests -p "test_*.py"
 """
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -426,6 +427,96 @@ class MaximizeAndRestoreTests(unittest.TestCase):
         api = _make_api(FakeWin())
         api._restore_startup_window = mock.Mock(side_effect=OSError('x'))
         ui._apply_startup_window(api)                   # no raise
+
+
+@unittest.skipIf(ui is None, 'ui.py not importable headless')
+class UnsnapDragTests(unittest.TestCase):
+    """Dragging the titlebar of a maximized window (start_window_unsnap)."""
+
+    def setUp(self):
+        p = mock.patch.object(ui, 'save_settings')
+        self.save = p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(ui, 'RESIZE_POLL_S', 0.001)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _maximized(self):
+        win = FakeWin(rect=(100, 100, 820, 820), work=(0, 0, 1920, 1040))
+        api = _make_api(win)
+        self.assertEqual(api.toggle_maximize(), {'maximized': True})
+        self.save.reset_mock()
+        win.set_calls.clear()
+        return api, win
+
+    def _join(self, api):
+        api._resize_thread.join(2.0)
+        self.assertFalse(api._resize_thread.is_alive())
+
+    def test_unsnap_rect_keeps_the_pointer_on_the_titlebar(self):
+        snapped = (0, 0, 1920, 1040)
+        self.assertEqual(ui.unsnap_rect(snapped, (960, 12), 720, 700, 20),
+                         (600, 0, 1320, 700))
+        # Already far below the bar: the bar comes to the pointer.
+        self.assertEqual(ui.unsnap_rect(snapped, (0, 300), 720, 700, 20),
+                         (0, 280, 720, 980))
+        self.assertEqual(ui.unsnap_rect(snapped, (1920, 5), 720, 700, 20),
+                         (1200, 0, 1920, 700))
+
+    def test_drag_restores_the_size_and_follows_the_pointer(self):
+        api, win = self._maximized()
+        win.feed = [(960, 10), (970, 40), (1000, 200)]
+        self.assertEqual(api.start_window_unsnap(),
+                         {'ok': True, 'maximized': False})
+        self._join(api)
+        self.assertEqual(win.set_calls[0], (600, 0, 1320, 720))
+        self.assertEqual(win.rect, (640, 190, 1360, 910))
+        self.assertIsNone(api._restore_rect)
+        self.assertIs(api._settings['window_maximized'], False)
+        self.assertEqual(api._settings['window_rect'],
+                         {'x': 640, 'y': 190, 'width': 720, 'height': 720})
+        # The bug this fixes: the edges work again afterwards.
+        self.assertEqual(api.start_window_resize('se'), {'ok': True})
+        self._join(api)
+
+    def test_a_click_leaves_it_maximized(self):
+        api, win = self._maximized()          # button already up
+        self.assertEqual(api.start_window_unsnap(),
+                         {'ok': False, 'reason': 'released',
+                          'maximized': True})
+        self.assertEqual(win.set_calls, [])
+
+    def test_a_failed_move_leaves_it_maximized(self):
+        api, win = self._maximized()
+        win.hold = True
+        win.fail_set = True
+        self.assertEqual(api.start_window_unsnap(),
+                         {'ok': False, 'reason': 'win32_failed',
+                          'maximized': True})
+        self.assertEqual(api._restore_rect, (100, 100, 720, 720))
+
+    def test_refused_when_not_maximized_or_closing(self):
+        win = FakeWin()
+        win.hold = True
+        api = _make_api(win)
+        self.assertEqual(api.start_window_unsnap()['reason'], 'not_maximized')
+        api._tearing_down = True
+        self.assertEqual(api.start_window_unsnap()['reason'], 'closing')
+        self.assertEqual(win.set_calls, [])
+
+    def test_the_page_cannot_ask_for_the_move_mode(self):
+        self.assertEqual(_make_api().start_window_resize('move'),
+                         {'ok': False, 'reason': 'bad_edge'})
+
+
+class RoomyLayoutTests(unittest.TestCase):
+    def test_app_js_and_style_css_use_the_same_query(self):
+        web = Path(ui_core.__file__).resolve().parent / 'web'
+        js = (web / 'app.js').read_text(encoding='utf-8')
+        css = (web / 'style.css').read_text(encoding='utf-8')
+        query = re.search(
+            r"MACROS_ROOMY = .*?matchMedia\('([^']+)'\)", js, re.S).group(1)
+        self.assertEqual(css.count('@media ' + query + ' {'), 1)
 
 
 @unittest.skipIf(ui is None, 'ui.py not importable headless')

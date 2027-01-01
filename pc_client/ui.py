@@ -527,6 +527,9 @@ THEME_BACKGROUNDS = {
 }
 
 RESIZE_EDGES = frozenset(('n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'))
+# The resize loop's "move the whole window" mode. Internal: the page can't
+# ask for it, start_window_unsnap does.
+_DRAG_MOVE = 'move'
 # Cursor poll cadence of the resize loop (~one WebView2 relayout per tick).
 RESIZE_POLL_S = 0.010
 # Hard cap on one resize — a lost button-up (secure desktop, ...) can't
@@ -814,8 +817,11 @@ def resize_rect(edge, start, dx, dy, min_w, min_h):
     (dx, dy) cursor pixels. Only the dragged edge(s) move; each stops
     where the window would get smaller than min_w x min_h, so the opposite
     edge never moves (WinForms' own MinimumSize enforcement would keep the
-    left/top and shove the right/bottom instead)."""
+    left/top and shove the right/bottom instead). _DRAG_MOVE moves the
+    whole rect (see start_window_unsnap)."""
     l, t, r, b = start
+    if edge == _DRAG_MOVE:
+        return (l + dx, t + dy, r + dx, b + dy)
     if 'w' in edge:
         l = min(l + dx, r - min_w)
     elif 'e' in edge:
@@ -825,6 +831,19 @@ def resize_rect(edge, start, dx, dy, min_w, min_h):
     elif 's' in edge:
         b = max(b + dy, t + min_h)
     return (l, t, r, b)
+
+
+def unsnap_rect(snapped, cursor, w, h, grip):
+    """Where a maximized window lands when its titlebar is dragged: size
+    (w, h), the pointer at the same fraction of the titlebar's width as it
+    was on the `snapped` rect, and at most `grip` px below the top edge
+    (the pointer may have left the titlebar before the call arrived)."""
+    l, t, r, _b = snapped
+    cx, cy = cursor
+    frac = min(max((cx - l) / max(1, r - l), 0.0), 1.0)
+    left = cx - int(round(frac * w))
+    top = cy - min(max(cy - t, 0), grip)
+    return (left, top, left + w, top + h)
 
 
 def _visible_work_area(rect, work_areas, scale):
@@ -2211,6 +2230,65 @@ class BridgeApi:
         finally:
             self._window_op_lock.release()
         return {'ok': True}
+
+    def start_window_unsnap(self):
+        """The titlebar of a maximized window is being dragged: restore the
+        window's normal size under the pointer, then move it along until
+        the button is released, as a native titlebar does.
+
+        pywebview's own titlebar drag only moves. On a work-area-maximized
+        window that left a full-size window floating off its spot and still
+        flagged maximized, so its resize edges stayed disabled. The page
+        keeps that drag from starting while maximized and calls this.
+
+        Always carries 'maximized' so the page can update its glyph.
+        {'ok': False, 'reason': ...}: 'not_maximized', 'released' (the
+        button is already up: a click, not a drag), 'busy', 'closing',
+        'no_window', 'win32_failed' (the window stays maximized)."""
+        def refuse(reason):
+            return {'ok': False, 'reason': reason,
+                    'maximized': self._restore_rect is not None}
+        if self._tearing_down:
+            return refuse('closing')
+        hwnd = self._ui_hwnd()
+        if not hwnd:
+            return refuse('no_window')
+        win = self._win()
+        if not self._window_op_lock.acquire(timeout=RESIZE_START_WAIT_S):
+            return refuse('busy')
+        try:
+            t = self._resize_thread
+            if t is not None and t.is_alive():
+                return refuse('busy')
+            if self._restore_rect is None:
+                return refuse('not_maximized')
+            vk = win.primary_button_vk()
+            if not win.button_down(vk):
+                return refuse('released')
+            snapped = win.window_rect(hwnd)
+            cursor = win.cursor_pos()
+            if snapped is None or cursor is None:
+                return refuse('win32_failed')
+            restore = self._restore_rect
+            start = unsnap_rect(
+                snapped, cursor, restore[2], restore[3],
+                int(_TITLEBAR_STRIP_H * win.dpi_scale(hwnd)) // 2)
+            self._bump_geom_gen()
+            if not win.set_window_rect(hwnd, start):
+                return refuse('win32_failed')
+            self._restore_rect = None
+            cancel = threading.Event()
+            t = threading.Thread(
+                target=self._resize_loop,
+                args=(hwnd, _DRAG_MOVE, start, cursor, 0, 0, vk, win,
+                      getattr(self, '_geom_gen', 0), cancel),
+                daemon=True, name='ui-unsnap')
+            self._resize_cancel = cancel
+            self._resize_thread = t
+            t.start()
+        finally:
+            self._window_op_lock.release()
+        return {'ok': True, 'maximized': False}
 
     def _resize_loop(self, hwnd, edge, start, cursor, min_w, min_h, vk,
                      win, gen, cancel):

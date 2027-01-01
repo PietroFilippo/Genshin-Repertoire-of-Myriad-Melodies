@@ -259,9 +259,21 @@ function tbForgetPress() { _tbPending = null; }
 function tbMovedPast(p, sx, sy) {
     return Math.abs(sx - p.sx) > TB_DBLCLICK_SLOP_PX || Math.abs(sy - p.sy) > TB_DBLCLICK_SLOP_PX;
 }
+// Dragging the titlebar of a maximized window restores it under the
+// pointer (Python: start_window_unsnap). pywebview listens on <body> and
+// would only move the full-size window, which then floats without resize
+// edges, so its handler must not see the press while maximized.
+let _tbUnsnap = null;    // press on a maximized titlebar, not dragged yet
+function isMaximized() {
+    return document.documentElement.getAttribute('data-maximized') === '1';
+}
 $$('.pywebview-drag-region').forEach((el) => {
     el.addEventListener('mousedown', (ev) => {
         if (ev.button !== 0) return;
+        if (isMaximized()) {
+            ev.stopPropagation();
+            _tbUnsnap = { sx: ev.screenX, sy: ev.screenY };
+        }
         const now = Date.now();
         const prev = _tbPending;
         const wx = window.screenX, wy = window.screenY;
@@ -270,6 +282,7 @@ $$('.pywebview-drag-region').forEach((el) => {
             && !tbMovedPast(prev, ev.screenX, ev.screenY)
             && wx === prev.wx && wy === prev.wy) {
             _tbPending = null;   // a third press starts over
+            _tbUnsnap = null;
             ev.preventDefault();
             toggleMaximize();
         }
@@ -279,7 +292,18 @@ $$('.pywebview-drag-region').forEach((el) => {
     });
     el.addEventListener('mouseleave', tbForgetPress);
 });
-window.addEventListener('blur', tbForgetPress);
+window.addEventListener('blur', () => { tbForgetPress(); _tbUnsnap = null; });
+window.addEventListener('mouseup', () => { _tbUnsnap = null; });
+window.addEventListener('mousemove', (ev) => {
+    if (!_tbUnsnap) return;
+    if (!(ev.buttons & 1)) { _tbUnsnap = null; return; }   // released elsewhere
+    if (!tbMovedPast(_tbUnsnap, ev.screenX, ev.screenY)) return;
+    _tbUnsnap = null;
+    tbForgetPress();
+    callApi('start_window_unsnap').then((res) => {
+        if (res && typeof res.maximized === 'boolean') setMaximized(res.maximized);
+    }).catch(() => {});
+});
 
 // Resize grab zones (eight invisible edge / corner strips in index.html).
 // Left button only; Python owns the resize loop until the button is
@@ -1838,6 +1862,8 @@ function renderMacroSlots(s) {
                 ? `<span class="${scoreClass(d.good, d.bad)}">${d.good}/${counted}</span>` : '')
                 + (checks.length ? '<i class="wn">!</i>' : '');
         }
+        setText(tile.querySelector('.facts'), d.events
+            ? `${plural(d.events, 'event')} · ${(d.duration || 0).toFixed(1)} s` : '');
         const facts = [];
         if (d.events) facts.push(`${plural(d.events, 'event')}, ${(d.duration || 0).toFixed(1)} s`);
         if (counted) facts.push(`worked ${d.good} of ${counted}`);
@@ -2361,6 +2387,7 @@ function renderMacroState(s) {
     renderMacroChecks(s);
     renderEventsCardState();
     refreshTimeline();
+    maybeAutoOpenEditor();
 }
 
 // --- last run: did it work, and was it on time? ----------------------------
@@ -2460,6 +2487,35 @@ function renderMacroChecks(s) {
 // the buffer revision otherwise.
 const TL = { rev: null, events: [], fetching: false, sig: '' };
 
+// Maximized on a 1080p screen or larger, the Macros tab has room under its
+// left column: the timeline gets its own full-width card there and the
+// event list opens by itself. The same query sits in style.css.
+const MACROS_ROOMY = (() => {
+    try { return window.matchMedia('(min-width: 1560px) and (min-height: 900px)') || null; }
+    catch (e) { return null; }
+})();
+
+function macrosRoomy() {
+    return !!MACROS_ROOMY && MACROS_ROOMY.matches === true;
+}
+
+// One #timeline element, moved between its two homes.
+function placeTimeline() {
+    const el = $('#timeline');
+    if (!el) return;
+    if (macrosRoomy()) $('#timeline-card').appendChild(el);
+    else $('#events-card').insertBefore(el, $('#evt-placeholder'));
+}
+
+if (MACROS_ROOMY && typeof MACROS_ROOMY.addEventListener === 'function') {
+    MACROS_ROOMY.addEventListener('change', () => {
+        placeTimeline();
+        renderEventsCardState();
+        maybeAutoOpenEditor();
+    });
+    placeTimeline();
+}
+
 const _MOUSE_LANES = {
     left: 'Left Click', right: 'Right Click', middle: 'Middle Click',
     x: 'Mouse 4', x2: 'Mouse 5',
@@ -2510,6 +2566,10 @@ function drawTimeline(events) {
     const { lanes, end } = timelineLanes(events);
     const show = !recording && lanes.length > 0 && end > 0;
     setHidden(el, !show);
+    setText($('#timeline-empty'), recording
+        ? 'Recording… the timeline appears when you stop.'
+        : 'Load a slot or record a macro to see its timeline.');
+    setHidden($('#timeline-empty'), show);
     if (!show) return;
     const sig = JSON.stringify([end, lanes.map((l) => [l.label, l.bars.map((b) => [b.from, b.to, b.row])])]);
     if (sig === TL.sig) return;
@@ -2624,6 +2684,7 @@ const evtState = {
     redo: [],
     base: '',            // `working` as fetched, to tell when undo is back there
     revealRow: null,     // row to scroll to once the list is loaded
+    userClosed: false,   // closed by hand: don't open it again by itself
     saving: false,       // Save / Clear-instead in flight
     locked: false,       // row inputs disabled (mirrors `saving`)
 };
@@ -2913,11 +2974,16 @@ function updateEvtButtons() {
     setHidden(tag, !text);
 }
 
-// Card body: table when shown, a one-line placeholder while recording.
+// Card body: table when shown, a one-line placeholder while recording (and,
+// in the roomy layout, while there is nothing to list).
 function renderEventsCardState() {
     const s = STATE.lastStatus || {};
     const recording = s.macro_state === 'recording';
-    setHidden($('#evt-placeholder'), !recording);
+    const nothing = macrosRoomy() && !evtState.visible && !s.macro_events;
+    setText($('#evt-placeholder'), recording
+        ? 'Recording… the list fills in when you stop.'
+        : 'Load a slot or record a macro to list its events.');
+    setHidden($('#evt-placeholder'), !recording && !nothing);
     setHidden($('#evt-list-wrapper'), !evtState.visible || recording);
     setDisabled($('#evt-toggle'), recording);
     renderEvtCount();
@@ -2989,6 +3055,25 @@ function fetchAndShowEvents() {
     });
 }
 
+function openEventsEditor() {
+    evtState.visible = true;
+    $('#evt-toggle').textContent = 'Close';
+    renderEventsCardState();
+    fetchAndShowEvents();
+}
+
+// Roomy layout: the list has a column to itself, so show it without a
+// click. Only while idle, so a starting macro never competes with the
+// table being built, and not for very long recordings (slow to build).
+const AUTO_OPEN_MAX_EVENTS = 500;
+function maybeAutoOpenEditor() {
+    if (evtState.visible || evtState.userClosed || !macrosRoomy()) return;
+    const s = STATE.lastStatus || {};
+    const n = s.macro_events || 0;
+    if (!n || n > AUTO_OPEN_MAX_EVENTS || (s.macro_state || 'idle') !== 'idle') return;
+    openEventsEditor();
+}
+
 $('#evt-toggle').addEventListener('click', async () => {
     if (evtState.visible) {
         if (evtState.jsDirty) {
@@ -2998,6 +3083,7 @@ $('#evt-toggle').addEventListener('click', async () => {
             if (!ok) return;
         }
         evtState.visible = false;
+        evtState.userClosed = true;
         evtState.jsDirty = false;
         evtState.working = [];
         evtState.rev = -1;
@@ -3010,10 +3096,8 @@ $('#evt-toggle').addEventListener('click', async () => {
         renderEventsCardState();
         refreshTimeline();
     } else {
-        evtState.visible = true;
-        $('#evt-toggle').textContent = 'Close';
-        renderEventsCardState();
-        fetchAndShowEvents();
+        evtState.userClosed = false;
+        openEventsEditor();
     }
 });
 

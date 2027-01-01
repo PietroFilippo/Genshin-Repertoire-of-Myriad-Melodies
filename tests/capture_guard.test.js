@@ -478,6 +478,23 @@ test('timeline: one lane per input, held to the end if never released', async ()
     ]);
 });
 
+test('roomy layout: the event list opens by itself, until closed by hand', async () => {
+    const env = makeEnv();
+    env.run = (code) => JSON.parse(vm.runInContext(`JSON.stringify(${code})`, env.sandbox));
+    const visible = (status, roomy) => {
+        vm.runInContext(`macrosRoomy = () => ${roomy};
+            STATE.lastStatus = ${JSON.stringify(status)}; maybeAutoOpenEditor();`, env.sandbox);
+        return env.run('evtState.visible');
+    };
+    assert.strictEqual(visible({ macro_events: 45, macro_state: 'idle' }, false), false);
+    assert.strictEqual(visible({ macro_events: 0, macro_state: 'idle' }, true), false);
+    assert.strictEqual(visible({ macro_events: 45, macro_state: 'playing' }, true), false);
+    assert.strictEqual(visible({ macro_events: 5000, macro_state: 'idle' }, true), false);
+    assert.strictEqual(visible({ macro_events: 45, macro_state: 'idle' }, true), true);
+    vm.runInContext('evtState.visible = false; evtState.userClosed = true;', env.sandbox);
+    assert.strictEqual(visible({ macro_events: 45, macro_state: 'idle' }, true), false);
+});
+
 test('last run says whether the app was late', async () => {
     const env = editorEnv(HOLD);
     const text = (run) => env.run(`runTimingText(${JSON.stringify(run)})`).text;

@@ -123,8 +123,8 @@ Turn on **Debug overlay** (or press `F10`) to get a preview window while the bot
 ### Themes and window size
 
 - **Themes:** **Score sheet** (the default), **Light**, **Dark** or **Match Windows** (follows Windows' light/dark mode). Pick one with the **Theme** dropdown in the strip at the top. Your choice is remembered.
-- **Resizing:** drag any edge or corner of the window (minimum 640 × 600). Double-click the title bar to maximize or restore; maximized keeps the taskbar visible. Size, position and the maximized state are remembered. If the saved position is off-screen, for example after unplugging a monitor, the window opens centred at its default size.
-- Wider windows use the extra space: Album options sit in one row and the Macros tab gets two columns with a full-height events editor.
+- **Resizing:** drag any edge or corner of the window (minimum 640 × 600). Double-click the title bar to maximize or restore; maximized keeps the taskbar visible. A maximized window has no edges to drag: restore it first, or drag its title bar down to get the normal size back. Size, position and the maximized state are remembered. If the saved position is off-screen, for example after unplugging a monitor, the window opens centred at its default size.
+- Wider windows use the extra space: Album options sit in one row and the Macros tab gets two columns with a full-height events editor. Maximized at 1080p or larger, the Macros tab also shows each slot's event count and length, gives the timeline its own full-width card, and opens the event list by itself when a macro is loaded.
 
 ## How detection works
 

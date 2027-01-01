@@ -1288,6 +1288,10 @@ button.key:disabled { color: var(--ink-3); }
     text-overflow: ellipsis;
 }
 
+/* Event count and length: only the roomy layout's taller tiles show it;
+   elsewhere it is in the tile's tooltip. */
+.slot .facts { display: none; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
+
 .slot.empty { border: 1px dashed var(--line); background: transparent; }
 .slot.empty .n { color: var(--ink-3); }
 .slot.empty .name { color: var(--ink-3); font-weight: 500; }
@@ -1424,6 +1428,10 @@ button.key:disabled { color: var(--ink-3); }
 
 .checks b { font-weight: 600; }
 .checks ul { margin: 2px 0 0; padding-left: 16px; }
+
+/* The timeline's own card exists only in the roomy layout (app.js moves
+   #timeline between it and the Events card). */
+#timeline-card { display: none; }
 
 .tl { display: grid; gap: 3px; margin-bottom: 8px; flex-shrink: 0; }
 .tl-row { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: center; }
@@ -1901,6 +1909,51 @@ html[data-maximized="1"] .app { box-shadow: none; }
     /* 18 slots as 9 x 2 instead of 6 x 3: shorter column, and from here
        nine tiles still measure >= 100 px next to the 520 px editor. */
     .slots { grid-template-columns: repeat(9, 1fr); }
+}
+
+/* Roomy: maximized at 1080p or larger. The left column used to end halfway
+   down. Slots go back to 6 x 3 with taller tiles (full names, event count
+   and length), and the timeline takes the rest of the column at full
+   width. Same query as MACROS_ROOMY in app.js. */
+@media (min-width: 1560px) and (min-height: 900px) {
+    .panel-active[data-panel="macros"] {
+        grid-template-rows: auto auto auto auto auto minmax(130px, 1fr);
+        grid-template-areas:
+            "transport transport"
+            "notice    notice"
+            "slots     events"
+            "active    events"
+            "hotkeys   events"
+            "timeline  events";
+    }
+    .slots { grid-template-columns: repeat(6, 1fr); }
+    .slot { height: 70px; padding: 7px 10px; }
+    .slot .name { font-size: 13px; }
+    .slot .facts { display: block; min-height: 15px; }
+    .slot .sc { left: 31px; }
+    /* All seven on one row at 1920 px; the timeline gets that height. */
+    #macro-hotkeys-card .hk { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+
+    #timeline-card {
+        grid-area: timeline;
+        align-self: stretch;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+    }
+    #timeline-card .evt-empty { flex: 1; display: grid; place-items: center; }
+    /* Lanes grow with the space, up to a readable bar; many lanes scroll. */
+    #timeline-card .tl {
+        flex: 1;
+        min-height: 0;
+        margin-bottom: 0;
+        overflow: hidden auto;      /* a 2 px bar at the very end sticks out */
+        grid-auto-rows: minmax(16px, 30px);
+    }
+    #timeline-card .tl-row { grid-template-columns: 90px minmax(0, 1fr); gap: 10px; }
+    #timeline-card .tl-row b { font-size: 12px; }
+    #timeline-card .tl-row:not(.tl-axis) .tl-track { height: 100%; }
+    #timeline-card .tl-axis { align-items: start; }
 }
 
 /* Logs: full width is the right call for log lines; nothing to cap.
